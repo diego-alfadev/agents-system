@@ -20,6 +20,10 @@ import {
 import { scanAgentSetup } from "../src/application/scan-setup";
 import type { ScanSetupResult } from "../src/application/scan-setup";
 import {
+  collectAssessmentEnvironmentEvidence,
+  type AssessmentEnvironmentEvidence,
+} from "../src/application/assessment-evidence";
+import {
   createCliGenerationEngine,
   isEngineId,
   listCliGenerationEngines,
@@ -92,11 +96,8 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
   const sourceBundle = readFlag(args, "--from");
   const assessmentInput = sourceBundle
     ? await loadAssessmentContext(sourceBundle)
-    : {
-        intent: await collectAssessmentIntent(args),
-        scan: await scanAgentSetup(),
-      };
-  const { intent, scan } = assessmentInput;
+    : await collectFreshAssessmentInput(args);
+  const { intent, scan, environmentEvidence } = assessmentInput;
   const engine = createCliGenerationEngine(engineId);
   const options = generationOptions(args);
   const outDir = resolve(resolveUserPath(
@@ -105,12 +106,12 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
         ? join(dirname(resolveUserPath(sourceBundle)), `${basename(sourceBundle)}-retry-${engineId}-${assessmentTimestamp()}`)
         : join(process.cwd(), ".gentlesmith-assessments", assessmentTimestamp())),
   ));
-  const prompt = buildHarnessAssessmentPrompt(scan, intent);
+  const prompt = buildHarnessAssessmentPrompt(scan, intent, environmentEvidence);
   console.log(`\n⚒ Assessing your harness with ${engine.label}...`);
   let result;
   try {
     result = await withAssessmentProgress(
-      () => runHarnessAssessment(scan, intent, engine, options),
+      () => runHarnessAssessment(scan, intent, engine, options, environmentEvidence),
       engine.label,
     );
   } catch (error) {
@@ -118,6 +119,7 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
     const bundle = await writeFailedAssessmentBundle(outDir, {
       intent,
       scan,
+      environmentEvidence,
       prompt,
       engine: engineId,
       model: options.model,
@@ -136,6 +138,17 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
   console.log("\nReview:");
   console.log(`  ${bundle.files.proposal}`);
   console.log(`  ${bundle.files.context}`);
+}
+
+async function collectFreshAssessmentInput(args: string[]): Promise<{
+  intent: AssessmentIntent;
+  scan: ScanSetupResult;
+  environmentEvidence: AssessmentEnvironmentEvidence;
+}> {
+  const intent = await collectAssessmentIntent(args);
+  const scan = await scanAgentSetup();
+  const environmentEvidence = await collectAssessmentEnvironmentEvidence(scan);
+  return { intent, scan, environmentEvidence };
 }
 
 async function collectAssessmentIntent(args: string[]): Promise<AssessmentIntent> {
@@ -177,17 +190,24 @@ async function collectAssessmentIntent(args: string[]): Promise<AssessmentIntent
 async function loadAssessmentContext(bundlePath: string): Promise<{
   intent: AssessmentIntent;
   scan: ScanSetupResult;
+  environmentEvidence: AssessmentEnvironmentEvidence;
 }> {
   const resolved = resolve(resolveUserPath(bundlePath));
   const raw = await readFile(join(resolved, "assessment-context.json"), "utf8");
   const parsed = JSON.parse(raw) as {
     intent?: AssessmentIntent;
     scan?: ScanSetupResult;
+    environmentEvidence?: AssessmentEnvironmentEvidence;
   };
   if (!parsed.intent || !parsed.scan) {
     throw new Error(`Invalid assessment bundle: ${resolved}`);
   }
-  return { intent: parsed.intent, scan: parsed.scan };
+  return {
+    intent: parsed.intent,
+    scan: parsed.scan,
+    environmentEvidence: parsed.environmentEvidence ??
+      await collectAssessmentEnvironmentEvidence(parsed.scan),
+  };
 }
 
 async function resolveAssessmentEngine(value: string | undefined) {

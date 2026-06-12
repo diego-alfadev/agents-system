@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import type { AgentProposal, GenerationEngine, GenerationOptions } from "./generation-engine";
 import { generateAgentProposal } from "./generation-engine";
 import type { ScanSetupResult } from "./scan-setup";
+import type { AssessmentEnvironmentEvidence } from "./assessment-evidence";
 
 export interface AssessmentIntent {
   believedCurrentState: string;
@@ -14,6 +15,7 @@ export interface AssessmentIntent {
 export interface HarnessAssessmentResult {
   intent: AssessmentIntent;
   scan: ScanSetupResult;
+  environmentEvidence?: AssessmentEnvironmentEvidence;
   prompt: string;
   proposal: AgentProposal;
 }
@@ -41,6 +43,7 @@ export interface AssessmentBundle {
 export interface FailedAssessmentInput {
   intent: AssessmentIntent;
   scan: ScanSetupResult;
+  environmentEvidence?: AssessmentEnvironmentEvidence;
   prompt: string;
   engine: string;
   model?: string;
@@ -53,9 +56,10 @@ export async function runHarnessAssessment(
   intent: AssessmentIntent,
   engine: GenerationEngine,
   options: GenerationOptions = {},
+  environmentEvidence?: AssessmentEnvironmentEvidence,
 ): Promise<HarnessAssessmentResult> {
   validateAssessmentIntent(intent);
-  const prompt = buildHarnessAssessmentPrompt(scan, intent);
+  const prompt = buildHarnessAssessmentPrompt(scan, intent, environmentEvidence);
   const proposal = await generateAgentProposal(prompt, engine, options);
   const missingSections = missingAssessmentSections(
     proposal.content,
@@ -64,7 +68,7 @@ export async function runHarnessAssessment(
   if (missingSections.length > 0) {
     throw new IncompleteAssessmentProposalError(proposal, missingSections);
   }
-  return { intent, scan, prompt, proposal };
+  return { intent, scan, environmentEvidence, prompt, proposal };
 }
 
 export function missingAssessmentSections(
@@ -92,6 +96,7 @@ export function missingAssessmentSections(
 export function buildHarnessAssessmentPrompt(
   scan: ScanSetupResult,
   intent: AssessmentIntent,
+  environmentEvidence?: AssessmentEnvironmentEvidence,
 ): string {
   validateAssessmentIntent(intent);
   const evidence = {
@@ -107,6 +112,7 @@ export function buildHarnessAssessmentPrompt(
     })),
     capabilities: scan.capabilities,
     warnings: scan.warnings,
+    environment: environmentEvidence,
   };
 
   return [
@@ -120,6 +126,7 @@ export function buildHarnessAssessmentPrompt(
     "- Treat generated outputs as rendered evidence, never as canonical source of truth.",
     "- Never expose secret values. Refer to secret names or environment-variable references only.",
     "- If evidence is missing, record the gap instead of inventing configuration.",
+    "- Reason from the supplied deterministic evidence before inspecting files. Avoid exploratory tool calls unless a listed gap requires them.",
     "",
     "User intent:",
     `- What the user believes exists today: ${intent.believedCurrentState}`,
@@ -172,6 +179,7 @@ export async function writeAssessmentBundle(
   await writeFile(files.context, JSON.stringify({
     intent: result.intent,
     scan: result.scan,
+    environmentEvidence: result.environmentEvidence,
   }, null, 2) + "\n", "utf8");
   await writeFile(files.prompt, result.prompt + "\n", "utf8");
   await writeFile(files.proposal, result.proposal.content + "\n", "utf8");
@@ -201,6 +209,7 @@ export async function writeFailedAssessmentBundle(
   await writeFile(files.context, JSON.stringify({
     intent: input.intent,
     scan: input.scan,
+    environmentEvidence: input.environmentEvidence,
   }, null, 2) + "\n", "utf8");
   await writeFile(files.prompt, input.prompt + "\n", "utf8");
   const proposalContent = input.partialProposal?.content
