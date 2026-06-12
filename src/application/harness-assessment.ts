@@ -18,6 +18,16 @@ export interface HarnessAssessmentResult {
   proposal: AgentProposal;
 }
 
+export class IncompleteAssessmentProposalError extends Error {
+  constructor(
+    readonly proposal: AgentProposal,
+    readonly missingSections: string[],
+  ) {
+    super(`Assessment proposal is incomplete; missing sections: ${missingSections.join(", ")}`);
+    this.name = "IncompleteAssessmentProposalError";
+  }
+}
+
 export interface AssessmentBundle {
   directory: string;
   files: {
@@ -35,6 +45,7 @@ export interface FailedAssessmentInput {
   engine: string;
   model?: string;
   error: string;
+  partialProposal?: AgentProposal;
 }
 
 export async function runHarnessAssessment(
@@ -46,7 +57,36 @@ export async function runHarnessAssessment(
   validateAssessmentIntent(intent);
   const prompt = buildHarnessAssessmentPrompt(scan, intent);
   const proposal = await generateAgentProposal(prompt, engine, options);
+  const missingSections = missingAssessmentSections(
+    proposal.content,
+    intent.includeProfileSuggestions,
+  );
+  if (missingSections.length > 0) {
+    throw new IncompleteAssessmentProposalError(proposal, missingSections);
+  }
   return { intent, scan, prompt, proposal };
+}
+
+export function missingAssessmentSections(
+  content: string,
+  includeProfileSuggestions: boolean,
+): string[] {
+  const required = [
+    "Executive assessment",
+    "Confirmed current state",
+    "Differences from the user's understanding",
+    "Conflicts and duplication",
+    "Desired-state gaps",
+    "Proposed source of truth",
+    "Proposed modular changes",
+    "Capabilities and target-specific exceptions",
+    "Safe migration sequence",
+    "Missing evidence and questions",
+    ...(includeProfileSuggestions ? ["Optional profile suggestions"] : []),
+  ];
+  return required.filter((section) =>
+    !new RegExp(`^##\\s+${escapeRegExp(section)}\\s*$`, "mi").test(content)
+  );
 }
 
 export function buildHarnessAssessmentPrompt(
@@ -163,19 +203,31 @@ export async function writeFailedAssessmentBundle(
     scan: input.scan,
   }, null, 2) + "\n", "utf8");
   await writeFile(files.prompt, input.prompt + "\n", "utf8");
-  await writeFile(files.proposal, [
-    "# Assessment not generated",
-    "",
-    `Engine error: ${input.error}`,
-    "",
-    "No live harness changes were applied.",
-  ].join("\n") + "\n", "utf8");
+  const proposalContent = input.partialProposal?.content
+    ? [
+        "# Incomplete assessment proposal",
+        "",
+        input.partialProposal.content,
+        "",
+        `Validation error: ${input.error}`,
+        "",
+        "No live harness changes were applied.",
+      ]
+    : [
+        "# Assessment not generated",
+        "",
+        `Engine error: ${input.error}`,
+        "",
+        "No live harness changes were applied.",
+      ];
+  await writeFile(files.proposal, proposalContent.join("\n") + "\n", "utf8");
   await writeFile(files.run, JSON.stringify({
     engine: input.engine,
     model: input.model,
     generatedAt: new Date().toISOString(),
     status: "failed",
     error: input.error,
+    metrics: input.partialProposal?.metrics,
     appliedChanges: false,
   }, null, 2) + "\n", "utf8");
 
@@ -189,4 +241,8 @@ function validateAssessmentIntent(intent: AssessmentIntent): void {
   if (!intent.desiredState.trim()) {
     throw new Error("Assessment requires the user's desired outcome.");
   }
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

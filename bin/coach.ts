@@ -11,6 +11,7 @@ import {
 } from "../src/application/coach-cleanup";
 import {
   buildHarnessAssessmentPrompt,
+  IncompleteAssessmentProposalError,
   runHarnessAssessment,
   writeAssessmentBundle,
   writeFailedAssessmentBundle,
@@ -121,6 +122,9 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
       engine: engineId,
       model: options.model,
       error: message,
+      partialProposal: error instanceof IncompleteAssessmentProposalError
+        ? error.proposal
+        : undefined,
     });
     throw new Error(`${message}\nAssessment attempt saved to ${bundle.directory}`);
   }

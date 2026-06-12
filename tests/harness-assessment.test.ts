@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildHarnessAssessmentPrompt,
+  missingAssessmentSections,
   runHarnessAssessment,
   writeAssessmentBundle,
   writeFailedAssessmentBundle,
@@ -52,6 +53,29 @@ const intent: AssessmentIntent = {
   includeProfileSuggestions: false,
 };
 
+const completeProposal = [
+  "## Executive assessment",
+  "Keep the source intact.",
+  "## Confirmed current state",
+  "Confirmed.",
+  "## Differences from the user's understanding",
+  "None.",
+  "## Conflicts and duplication",
+  "None.",
+  "## Desired-state gaps",
+  "None.",
+  "## Proposed source of truth",
+  "Use the portable profile.",
+  "## Proposed modular changes",
+  "No changes.",
+  "## Capabilities and target-specific exceptions",
+  "Keep Engram target-specific.",
+  "## Safe migration sequence",
+  "Review first.",
+  "## Missing evidence and questions",
+  "None.",
+].join("\n\n");
+
 describe("harness assessment", () => {
   test("builds a goal-constrained prompt without unsolicited profiles", () => {
     const prompt = buildHarnessAssessmentPrompt(scan, intent);
@@ -73,6 +97,22 @@ describe("harness assessment", () => {
     expect(prompt).toContain("## Optional profile suggestions");
   });
 
+  test("rejects incomplete assessment responses", async () => {
+    const engine: GenerationEngine = {
+      id: "opencode",
+      label: "Fake OpenCode",
+      available: () => true,
+      generate: async () => ({ content: "Now let me inspect the files." }),
+    };
+
+    await expect(runHarnessAssessment(scan, intent, engine)).rejects.toThrow(
+      "Assessment proposal is incomplete",
+    );
+    expect(missingAssessmentSections("## Executive assessment", false)).toContain(
+      "Confirmed current state",
+    );
+  });
+
   test("writes the entire review into a new isolated bundle", async () => {
     const root = await mkdtemp(join(tmpdir(), "gentlesmith-assessment-"));
     const outDir = join(root, "review");
@@ -80,7 +120,7 @@ describe("harness assessment", () => {
       id: "codex",
       label: "Fake Codex",
       available: () => true,
-      generate: async () => ({ content: "## Executive assessment\n\nKeep the source intact." }),
+      generate: async () => ({ content: completeProposal }),
     };
 
     try {

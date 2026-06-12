@@ -3,6 +3,29 @@ import { chmod, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const completeProposal = [
+  "## Executive assessment",
+  "Keep the portable core small.",
+  "## Confirmed current state",
+  "Confirmed.",
+  "## Differences from the user's understanding",
+  "None.",
+  "## Conflicts and duplication",
+  "None.",
+  "## Desired-state gaps",
+  "None.",
+  "## Proposed source of truth",
+  "Portable core.",
+  "## Proposed modular changes",
+  "No live writes.",
+  "## Capabilities and target-specific exceptions",
+  "Preserve them.",
+  "## Safe migration sequence",
+  "Review.",
+  "## Missing evidence and questions",
+  "None.",
+].join("\n\n");
+
 describe("coach assessment CLI", () => {
   test("writes an isolated assessment bundle from explicit interview answers", async () => {
     const root = await mkdtemp(join(tmpdir(), "gentlesmith-assess-cli-"));
@@ -19,12 +42,14 @@ describe("coach assessment CLI", () => {
       await mkdir(fakeBin, { recursive: true });
       await Bun.write(sourcePath, source);
       const fakeOpenCode = join(fakeBin, "opencode");
+      const openCodeOutput = Buffer.from(JSON.stringify({
+        type: "text",
+        part: { type: "text", text: completeProposal },
+      })).toString("base64");
       await Bun.write(fakeOpenCode, [
         "#!/bin/sh",
-        `printf '%s\\n' '${JSON.stringify({
-          type: "text",
-          part: { type: "text", text: "## Executive assessment\\n\\nKeep the portable core small." },
-        })}'`,
+        `printf '%s' '${openCodeOutput}' | base64 -d`,
+        "printf '\\n'",
         "",
       ].join("\n"));
       await chmod(fakeOpenCode, 0o755);
@@ -103,7 +128,10 @@ describe("coach assessment CLI", () => {
         },
       }));
       const fakeGemini = join(fakeBin, "gemini");
-      await Bun.write(fakeGemini, "#!/bin/sh\nprintf '## Executive assessment\\n\\nRetry succeeded.\\n'\n");
+      const geminiOutput = Buffer.from(
+        completeProposal.replace("Keep the portable core small.", "Retry succeeded."),
+      ).toString("base64");
+      await Bun.write(fakeGemini, `#!/bin/sh\nprintf '%s' '${geminiOutput}' | base64 -d\nprintf '\\n'\n`);
       await chmod(fakeGemini, 0o755);
 
       const result = Bun.spawnSync({
