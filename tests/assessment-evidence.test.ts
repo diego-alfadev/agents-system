@@ -83,9 +83,18 @@ describe("assessment environment evidence", () => {
         "jarvis-persona",
         "gentleman-senior-architect",
       ]);
+      expect(evidence.instructionOwnership[0]).toMatchObject({
+        evidenceClass: "live-instruction",
+        personaOwners: ["gentlesmith-jarvis", "gentle-ai-gentleman"],
+        hasPersonaConflict: true,
+      });
       expect(evidence.gentlesmith.profiles[0]).toMatchObject({
         name: "jarvis",
         include: ["persona/jarvis", "integrations/engram"],
+      });
+      expect(evidence.gentlesmith.targets[0]).toMatchObject({
+        resolvedDestination: agentsPath,
+        destinationFileIdentity: evidence.instructionOwnership[0].fileIdentity,
       });
       expect(evidence.gentleAi).toMatchObject({
         installedAgents: ["codex"],

@@ -8,10 +8,14 @@ import type { ScanSetupResult } from "./scan-setup";
 export interface AssessmentEnvironmentEvidence {
   instructionOwnership: Array<{
     path: string;
+    evidenceClass: "live-instruction" | "rendered-preview";
     size: number;
     sha256: string;
+    fileIdentity: string;
     markers: string[];
     fingerprints: string[];
+    personaOwners: string[];
+    hasPersonaConflict: boolean;
   }>;
   gentlesmith: {
     profiles: Array<{
@@ -25,6 +29,8 @@ export interface AssessmentEnvironmentEvidence {
       agent?: string;
       profile?: string;
       destination?: string;
+      resolvedDestination?: string;
+      destinationFileIdentity?: string;
       mode?: string;
       enabled?: boolean;
     }>;
@@ -62,13 +68,15 @@ export async function collectAssessmentEnvironmentEvidence(
     instructionOwnership: await collectFingerprints(
       scan.candidates.map((candidate) => candidate.path),
       warnings,
+      "live-instruction",
     ),
     gentlesmith: {
       profiles: await collectProfiles(join(gentlesmithHome, "profiles"), warnings),
-      targets: await collectTargets(join(gentlesmithHome, "targets"), warnings),
+      targets: await collectTargets(join(gentlesmithHome, "targets"), scan.homeDir, warnings),
       renderedOutputs: await collectFingerprints(
         await listFiles(join(gentlesmithHome, ".last-rendered"), ".md", warnings),
         warnings,
+        "rendered-preview",
       ),
     },
     gentleAi: await collectGentleAiEvidence(gentleAiHome, warnings),
@@ -94,16 +102,27 @@ async function collectProfiles(directory: string, warnings: string[]) {
   return result;
 }
 
-async function collectTargets(directory: string, warnings: string[]) {
+async function collectTargets(directory: string, homeDir: string, warnings: string[]) {
   const result: AssessmentEnvironmentEvidence["gentlesmith"]["targets"] = [];
   for (const path of await listFiles(directory, ".yaml", warnings)) {
     try {
       const parsed = parseYaml(await readFile(path, "utf8")) as Record<string, unknown>;
+      const destination = stringValue(parsed.destination);
+      const resolvedDestination = destination?.startsWith("~/")
+        ? join(homeDir, destination.slice(2))
+        : destination;
+      let destinationFileIdentity: string | undefined;
+      if (resolvedDestination && existsSync(resolvedDestination)) {
+        const destinationStat = await stat(resolvedDestination);
+        destinationFileIdentity = `${destinationStat.dev}:${destinationStat.ino}`;
+      }
       result.push({
         path,
         agent: stringValue(parsed.agent),
         profile: stringValue(parsed.profile),
-        destination: stringValue(parsed.destination),
+        destination,
+        resolvedDestination,
+        destinationFileIdentity,
         mode: stringValue(parsed.mode),
         enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : undefined,
       });
@@ -169,19 +188,33 @@ async function collectGentleAiEvidence(
   };
 }
 
-async function collectFingerprints(paths: string[], warnings: string[]) {
+async function collectFingerprints(
+  paths: string[],
+  warnings: string[],
+  evidenceClass: "live-instruction" | "rendered-preview",
+) {
   const result: AssessmentEnvironmentEvidence["instructionOwnership"] = [];
   for (const path of paths) {
     try {
       const content = await readFile(path, "utf8");
+      const fileStat = await stat(path);
+      const fingerprints = detectFingerprints(content);
+      const personaOwners = [
+        ...(fingerprints.includes("jarvis-persona") ? ["gentlesmith-jarvis"] : []),
+        ...(fingerprints.includes("gentleman-senior-architect") ? ["gentle-ai-gentleman"] : []),
+      ];
       result.push({
         path,
-        size: (await stat(path)).size,
+        evidenceClass,
+        size: fileStat.size,
         sha256: createHash("sha256").update(content).digest("hex"),
+        fileIdentity: `${fileStat.dev}:${fileStat.ino}`,
         markers: Array.from(content.matchAll(/<!--\s*([^>]+?)\s*-->/g))
           .map((match) => match[1])
           .filter((marker) => /gentle-ai|gentlesmith/i.test(marker)),
-        fingerprints: detectFingerprints(content),
+        fingerprints,
+        personaOwners,
+        hasPersonaConflict: personaOwners.length > 1,
       });
     } catch (error) {
       warnings.push(`could not fingerprint ${path}: ${errorMessage(error)}`);
