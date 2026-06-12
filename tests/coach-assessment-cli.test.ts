@@ -42,10 +42,16 @@ describe("coach assessment CLI", () => {
       await mkdir(fakeBin, { recursive: true });
       await Bun.write(sourcePath, source);
       const fakeOpenCode = join(fakeBin, "opencode");
-      const openCodeOutput = Buffer.from(JSON.stringify({
-        type: "text",
-        part: { type: "text", text: completeProposal },
-      })).toString("base64");
+      const openCodeOutput = Buffer.from([
+        JSON.stringify({
+          type: "text",
+          part: { type: "text", text: completeProposal },
+        }),
+        JSON.stringify({
+          type: "step_finish",
+          part: { tokens: { input: 100, output: 25, total: 125 } },
+        }),
+      ].join("\n")).toString("base64");
       await Bun.write(fakeOpenCode, [
         "#!/bin/sh",
         `printf '%s' '${openCodeOutput}' | base64 -d`,
@@ -86,6 +92,7 @@ describe("coach assessment CLI", () => {
 
       expect(result.exitCode).toBe(0);
       expect(result.stdout.toString()).toContain("Assessment proposal completed");
+      expect(result.stdout.toString()).toContain("125 tokens");
       expect(await readFile(join(outDir, "agent-proposal.md"), "utf8")).toContain("Keep the portable core small.");
       expect(await readFile(sourcePath, "utf8")).toBe(source);
       const context = JSON.parse(await readFile(join(outDir, "assessment-context.json"), "utf8"));

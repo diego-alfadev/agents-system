@@ -28,6 +28,7 @@ import {
   isEngineId,
   listCliGenerationEngines,
 } from "../src/adapters/cli-generation-engine";
+import type { AgentProposal } from "../src/application/generation-engine";
 import { resolveUserPath } from "./runtime";
 
 export async function runCoach(args = process.argv.slice(3)): Promise<void> {
@@ -132,7 +133,7 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
   }
   const bundle = await writeAssessmentBundle(outDir, result);
 
-  console.log(`✓ Assessment proposal completed in ${formatDuration(result.proposal.metrics.durationMs)}.`);
+  console.log(`✓ Assessment proposal completed · ${formatGenerationMetrics(result.proposal.metrics)}`);
   console.log(`  Bundle: ${bundle.directory}`);
   console.log("  Existing harness files were not changed.");
   console.log("\nReview:");
@@ -272,6 +273,16 @@ function formatDuration(durationMs: number): string {
   return durationMs < 1000 ? `${durationMs}ms` : `${(durationMs / 1000).toFixed(1)}s`;
 }
 
+function formatGenerationMetrics(metrics: AgentProposal["metrics"]): string {
+  return [
+    formatDuration(metrics.durationMs),
+    metrics.totalTokens !== undefined
+      ? `${metrics.totalTokens.toLocaleString("en-US")} tokens`
+      : undefined,
+    metrics.model,
+  ].filter(Boolean).join(" · ");
+}
+
 export function renderCleanupResult(
   result: CleanupCoachResult,
   options: { includePrompt?: boolean } = {},
@@ -282,7 +293,7 @@ export function renderCleanupResult(
     `Agent proposal (${result.proposal.engine}):`,
     result.proposal.content,
     "",
-    `Generation: ${formatDuration(result.proposal.metrics.durationMs)}${result.proposal.metrics.model ? ` · ${result.proposal.metrics.model}` : ""}`,
+    `Generation: ${formatGenerationMetrics(result.proposal.metrics)}`,
     "Gentlesmith did not apply any changes. Review the proposal before running a command.",
   ].join("\n");
 }
