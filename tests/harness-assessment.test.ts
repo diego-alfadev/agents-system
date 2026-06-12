@@ -80,7 +80,7 @@ describe("harness assessment", () => {
       id: "codex",
       label: "Fake Codex",
       available: () => true,
-      generate: async () => "## Executive assessment\n\nKeep the source intact.",
+      generate: async () => ({ content: "## Executive assessment\n\nKeep the source intact." }),
     };
 
     try {

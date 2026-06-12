@@ -1,6 +1,7 @@
 import {
   ENGINE_IDS,
   type EngineId,
+  type EngineGeneration,
   type GenerationEngine,
   type GenerationOptions,
 } from "../application/generation-engine";
@@ -54,7 +55,13 @@ const ENGINE_DEFINITIONS: Record<EngineId, EngineDefinition> = {
   opencode: {
     label: "OpenCode",
     command: "opencode",
-    args: (prompt, options) => ["run", ...(options?.model ? ["--model", options.model] : []), prompt],
+    args: (prompt, options) => [
+      "run",
+      "--format",
+      "json",
+      ...(options?.model ? ["--model", options.model] : []),
+      prompt,
+    ],
   },
 };
 
@@ -86,7 +93,10 @@ export function createCliGenerationEngine(id: EngineId): GenerationEngine {
     id,
     label: definition.label,
     available: () => Bun.which(definition.command) !== null,
-    generate: (prompt, options) => runEngineCommand(buildEngineCommand(id, prompt, options), options),
+    generate: async (prompt, options) => {
+      const output = await runEngineCommand(buildEngineCommand(id, prompt, options), options);
+      return parseEngineGeneration(id, output);
+    },
   };
 }
 
@@ -103,6 +113,45 @@ export function listCliGenerationEngines(): Array<{
       available: engine.available(),
     };
   });
+}
+
+export function parseEngineGeneration(id: EngineId, output: string): EngineGeneration {
+  if (id !== "opencode") return { content: output };
+
+  const text: string[] = [];
+  let usage: EngineGeneration["usage"];
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const event = JSON.parse(line) as {
+        type?: string;
+        part?: {
+          type?: string;
+          text?: string;
+          tokens?: {
+            input?: number;
+            output?: number;
+            total?: number;
+          };
+        };
+      };
+      if (event.type === "text" && event.part?.text) text.push(event.part.text);
+      if (event.type === "step_finish" && event.part?.tokens) {
+        usage = {
+          inputTokens: event.part.tokens.input,
+          outputTokens: event.part.tokens.output,
+          totalTokens: event.part.tokens.total,
+        };
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return {
+    content: text.join("\n"),
+    usage,
+  };
 }
 
 async function runEngineCommand(command: EngineCommand, options: GenerationOptions = {}): Promise<string> {

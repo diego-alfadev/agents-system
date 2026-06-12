@@ -7,6 +7,7 @@ import { runCleanupCoach } from "../src/application/coach-cleanup";
 import {
   buildEngineCommand,
   isEngineId,
+  parseEngineGeneration,
 } from "../src/adapters/cli-generation-engine";
 
 describe("generation engine port", () => {
@@ -15,7 +16,7 @@ describe("generation engine port", () => {
       id: "codex",
       label: "Fake Codex",
       available: () => true,
-      generate: async (prompt) => `  Proposal for: ${prompt}  `,
+      generate: async (prompt) => ({ content: `  Proposal for: ${prompt}  ` }),
     };
 
     await expect(generateAgentProposal("clean this harness", engine)).resolves.toEqual({
@@ -32,13 +33,13 @@ describe("generation engine port", () => {
       id: "claude",
       label: "Fake Claude",
       available: () => false,
-      generate: async () => "unused",
+      generate: async () => ({ content: "unused" }),
     };
     const empty: GenerationEngine = {
       id: "gemini",
       label: "Fake Gemini",
       available: () => true,
-      generate: async () => "  ",
+      generate: async () => ({ content: "  " }),
     };
 
     await expect(generateAgentProposal("prompt", unavailable)).rejects.toThrow("not available on PATH");
@@ -53,7 +54,7 @@ describe("generation engine port", () => {
       available: () => true,
       generate: async (prompt) => {
         prompts.push(prompt);
-        return "Keep Codex as a starter source, then compare Gemini rules.";
+        return { content: "Keep Codex as a starter source, then compare Gemini rules." };
       },
     };
 
@@ -98,7 +99,7 @@ describe("CLI generation engine adapters", () => {
     });
     expect(buildEngineCommand("opencode", "audit me")).toEqual({
       command: "opencode",
-      args: ["run", "audit me"],
+      args: ["run", "--format", "json", "audit me"],
     });
     expect(buildEngineCommand("codex", "audit me", { model: "gpt-5.4-mini" })).toEqual({
       command: "codex",
@@ -118,5 +119,28 @@ describe("CLI generation engine adapters", () => {
   test("validates supported engine ids", () => {
     expect(isEngineId("codex")).toBe(true);
     expect(isEngineId("unknown")).toBe(false);
+  });
+
+  test("parses OpenCode JSONL content and real token usage", () => {
+    const output = [
+      JSON.stringify({ type: "step_start", part: { type: "step-start" } }),
+      JSON.stringify({ type: "text", part: { type: "text", text: "Assessment complete." } }),
+      JSON.stringify({
+        type: "step_finish",
+        part: {
+          type: "step-finish",
+          tokens: { input: 1200, output: 300, total: 1500 },
+        },
+      }),
+    ].join("\n");
+
+    expect(parseEngineGeneration("opencode", output)).toEqual({
+      content: "Assessment complete.",
+      usage: {
+        inputTokens: 1200,
+        outputTokens: 300,
+        totalTokens: 1500,
+      },
+    });
   });
 });

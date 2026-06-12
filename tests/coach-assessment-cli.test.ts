@@ -19,7 +19,14 @@ describe("coach assessment CLI", () => {
       await mkdir(fakeBin, { recursive: true });
       await Bun.write(sourcePath, source);
       const fakeOpenCode = join(fakeBin, "opencode");
-      await Bun.write(fakeOpenCode, "#!/bin/sh\nprintf '## Executive assessment\\n\\nKeep the portable core small.\\n'\n");
+      await Bun.write(fakeOpenCode, [
+        "#!/bin/sh",
+        `printf '%s\\n' '${JSON.stringify({
+          type: "text",
+          part: { type: "text", text: "## Executive assessment\\n\\nKeep the portable core small." },
+        })}'`,
+        "",
+      ].join("\n"));
       await chmod(fakeOpenCode, 0o755);
 
       const result = Bun.spawnSync({

@@ -18,7 +18,14 @@ describe("coach engine CLI", () => {
       await mkdir(fakeBin, { recursive: true });
       await Bun.write(sourcePath, source);
       const fakeOpenCode = join(fakeBin, "opencode");
-      await Bun.write(fakeOpenCode, "#!/bin/sh\nprintf 'Read-only cleanup proposal from fake engine.\\n'\n");
+      await Bun.write(fakeOpenCode, [
+        "#!/bin/sh",
+        `printf '%s\\n' '${JSON.stringify({
+          type: "text",
+          part: { type: "text", text: "Read-only cleanup proposal from fake engine." },
+        })}'`,
+        "",
+      ].join("\n"));
       await chmod(fakeOpenCode, 0o755);
 
       const result = Bun.spawnSync({

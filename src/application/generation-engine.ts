@@ -20,7 +20,16 @@ export interface GenerationEngine {
   readonly id: EngineId;
   readonly label: string;
   available(): boolean;
-  generate(prompt: string, options?: GenerationOptions): Promise<string>;
+  generate(prompt: string, options?: GenerationOptions): Promise<EngineGeneration>;
+}
+
+export interface EngineGeneration {
+  content: string;
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+  };
 }
 
 export interface AgentProposal {
@@ -46,7 +55,8 @@ export async function generateAgentProposal(
 
   const startedAt = performance.now();
   options.onProgress?.({ stage: "starting", engine: engine.id, elapsedMs: 0 });
-  const content = (await engine.generate(prompt, options)).trim();
+  const generated = await engine.generate(prompt, options);
+  const content = generated.content.trim();
   const durationMs = Math.round(performance.now() - startedAt);
   if (!content) {
     throw new Error(`${engine.label} returned an empty proposal.`);
@@ -59,6 +69,7 @@ export async function generateAgentProposal(
     metrics: {
       durationMs,
       model: options.model,
+      ...generated.usage,
     },
   };
 }
