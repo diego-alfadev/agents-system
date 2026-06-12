@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
-import { writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { confirm, input, select } from "@inquirer/prompts";
 import {
   buildCleanupPlan,
@@ -17,6 +17,7 @@ import {
   type AssessmentIntent,
 } from "../src/application/harness-assessment";
 import { scanAgentSetup } from "../src/application/scan-setup";
+import type { ScanSetupResult } from "../src/application/scan-setup";
 import {
   createCliGenerationEngine,
   isEngineId,
@@ -87,6 +88,53 @@ function readRepeatedFlag(args: string[], flag: string): string[] {
 
 async function runAssessmentCommand(args: string[]): Promise<void> {
   const engineId = await resolveAssessmentEngine(readFlag(args, "--engine"));
+  const sourceBundle = readFlag(args, "--from");
+  const assessmentInput = sourceBundle
+    ? await loadAssessmentContext(sourceBundle)
+    : {
+        intent: await collectAssessmentIntent(args),
+        scan: await scanAgentSetup(),
+      };
+  const { intent, scan } = assessmentInput;
+  const engine = createCliGenerationEngine(engineId);
+  const options = generationOptions(args);
+  const outDir = resolve(resolveUserPath(
+    readFlag(args, "--out") ??
+      (sourceBundle
+        ? join(dirname(resolveUserPath(sourceBundle)), `${basename(sourceBundle)}-retry-${engineId}-${assessmentTimestamp()}`)
+        : join(process.cwd(), ".gentlesmith-assessments", assessmentTimestamp())),
+  ));
+  const prompt = buildHarnessAssessmentPrompt(scan, intent);
+  console.log(`\n⚒ Assessing your harness with ${engine.label}...`);
+  let result;
+  try {
+    result = await withAssessmentProgress(
+      () => runHarnessAssessment(scan, intent, engine, options),
+      engine.label,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const bundle = await writeFailedAssessmentBundle(outDir, {
+      intent,
+      scan,
+      prompt,
+      engine: engineId,
+      model: options.model,
+      error: message,
+    });
+    throw new Error(`${message}\nAssessment attempt saved to ${bundle.directory}`);
+  }
+  const bundle = await writeAssessmentBundle(outDir, result);
+
+  console.log(`✓ Assessment proposal completed in ${formatDuration(result.proposal.metrics.durationMs)}.`);
+  console.log(`  Bundle: ${bundle.directory}`);
+  console.log("  Existing harness files were not changed.");
+  console.log("\nReview:");
+  console.log(`  ${bundle.files.proposal}`);
+  console.log(`  ${bundle.files.context}`);
+}
+
+async function collectAssessmentIntent(args: string[]): Promise<AssessmentIntent> {
   const believedCurrentState = readFlag(args, "--current") ?? await input({
     message: "What do you believe your current agent setup contains?",
     validate: requiredAnswer,
@@ -110,7 +158,7 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
         message: "Should this assessment suggest additional profiles?",
         default: false,
       });
-  const intent: AssessmentIntent = {
+  return {
     believedCurrentState: believedCurrentState.trim(),
     desiredState: desiredState.trim(),
     boundaries: flagBoundaries.length > 0
@@ -120,38 +168,22 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
         : [],
     includeProfileSuggestions,
   };
+}
 
-  const scan = await scanAgentSetup();
-  const engine = createCliGenerationEngine(engineId);
-  const options = generationOptions(args);
-  const outDir = resolve(resolveUserPath(
-    readFlag(args, "--out") ?? join(process.cwd(), ".gentlesmith-assessments", assessmentTimestamp()),
-  ));
-  const prompt = buildHarnessAssessmentPrompt(scan, intent);
-  console.log(`\n⚒ Assessing your harness with ${engine.label}...`);
-  let result;
-  try {
-    result = await runHarnessAssessment(scan, intent, engine, options);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const bundle = await writeFailedAssessmentBundle(outDir, {
-      intent,
-      scan,
-      prompt,
-      engine: engineId,
-      model: options.model,
-      error: message,
-    });
-    throw new Error(`${message}\nAssessment attempt saved to ${bundle.directory}`);
+async function loadAssessmentContext(bundlePath: string): Promise<{
+  intent: AssessmentIntent;
+  scan: ScanSetupResult;
+}> {
+  const resolved = resolve(resolveUserPath(bundlePath));
+  const raw = await readFile(join(resolved, "assessment-context.json"), "utf8");
+  const parsed = JSON.parse(raw) as {
+    intent?: AssessmentIntent;
+    scan?: ScanSetupResult;
+  };
+  if (!parsed.intent || !parsed.scan) {
+    throw new Error(`Invalid assessment bundle: ${resolved}`);
   }
-  const bundle = await writeAssessmentBundle(outDir, result);
-
-  console.log(`✓ Assessment proposal completed in ${formatDuration(result.proposal.metrics.durationMs)}.`);
-  console.log(`  Bundle: ${bundle.directory}`);
-  console.log("  Existing harness files were not changed.");
-  console.log("\nReview:");
-  console.log(`  ${bundle.files.proposal}`);
-  console.log(`  ${bundle.files.context}`);
+  return { intent: parsed.intent, scan: parsed.scan };
 }
 
 async function resolveAssessmentEngine(value: string | undefined) {
@@ -176,9 +208,32 @@ async function resolveAssessmentEngine(value: string | undefined) {
 
 function generationOptions(args: string[]) {
   const model = readFlag(args, "--model");
+  const timeoutSeconds = readFlag(args, "--timeout");
+  const timeoutMs = timeoutSeconds ? Number(timeoutSeconds) * 1000 : undefined;
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+    throw new Error("--timeout must be a positive number of seconds.");
+  }
   return {
     model,
+    timeoutMs,
   };
+}
+
+async function withAssessmentProgress<T>(operation: () => Promise<T>, label: string): Promise<T> {
+  if (!process.stdout.isTTY) return operation();
+  const startedAt = Date.now();
+  const frames = ["⚒", "✦", "✧", "✦"];
+  let index = 0;
+  const timer = setInterval(() => {
+    const elapsed = Math.round((Date.now() - startedAt) / 1000);
+    process.stdout.write(`\r${frames[index++ % frames.length]} ${label} is assessing the harness... ${elapsed}s`);
+  }, 250);
+  try {
+    return await operation();
+  } finally {
+    clearInterval(timer);
+    process.stdout.write("\r\x1b[2K");
+  }
 }
 
 function requiredAnswer(value: string): true | string {

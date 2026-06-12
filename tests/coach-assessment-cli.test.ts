@@ -65,4 +65,68 @@ describe("coach assessment CLI", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  test("retries an existing bundle without repeating the interview", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-assess-retry-"));
+    const sourceBundle = join(root, "failed");
+    const retryBundle = join(root, "retry");
+    const fakeBin = join(root, "bin");
+
+    try {
+      await mkdir(sourceBundle, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await Bun.write(join(sourceBundle, "assessment-context.json"), JSON.stringify({
+        intent: {
+          believedCurrentState: "Copied setup",
+          desiredState: "Portable setup",
+          boundaries: ["No live writes"],
+          includeProfileSuggestions: false,
+        },
+        scan: {
+          cwd: root,
+          homeDir: root,
+          candidates: [],
+          capabilities: [],
+          warnings: [],
+          nextAction: {
+            kind: "browse-manual",
+            command: "gentlesmith browse",
+            note: "Choose manually.",
+          },
+        },
+      }));
+      const fakeGemini = join(fakeBin, "gemini");
+      await Bun.write(fakeGemini, "#!/bin/sh\nprintf '## Executive assessment\\n\\nRetry succeeded.\\n'\n");
+      await chmod(fakeGemini, 0o755);
+
+      const result = Bun.spawnSync({
+        cmd: [
+          "bun",
+          "run",
+          join(import.meta.dir, "..", "bin", "distribute.ts"),
+          "coach",
+          "assess",
+          "--from",
+          sourceBundle,
+          "--engine",
+          "gemini",
+          "--out",
+          retryBundle,
+        ],
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(await readFile(join(retryBundle, "agent-proposal.md"), "utf8")).toContain("Retry succeeded.");
+      const context = JSON.parse(await readFile(join(retryBundle, "assessment-context.json"), "utf8"));
+      expect(context.intent.desiredState).toBe("Portable setup");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

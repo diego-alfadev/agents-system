@@ -73,6 +73,7 @@ Choose an engine or model when cost/quality matters:
 ```bash
 gentlesmith coach assess --engine codex
 gentlesmith coach assess --engine codex --model <model>
+gentlesmith coach assess --from <failed-bundle> --engine gemini --timeout 180
 ```
 
 Duration is recorded for every engine. Token counts remain optional metadata because installed-agent CLIs expose usage inconsistently; Gentlesmith does not fabricate estimates.
