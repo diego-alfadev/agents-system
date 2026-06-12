@@ -28,6 +28,15 @@ export interface AssessmentBundle {
   };
 }
 
+export interface FailedAssessmentInput {
+  intent: AssessmentIntent;
+  scan: ScanSetupResult;
+  prompt: string;
+  engine: string;
+  model?: string;
+  error: string;
+}
+
 export async function runHarnessAssessment(
   scan: ScanSetupResult,
   intent: AssessmentIntent,
@@ -130,6 +139,43 @@ export async function writeAssessmentBundle(
     engine: result.proposal.engine,
     metrics: result.proposal.metrics,
     generatedAt: new Date().toISOString(),
+    appliedChanges: false,
+  }, null, 2) + "\n", "utf8");
+
+  return { directory: outDir, files };
+}
+
+export async function writeFailedAssessmentBundle(
+  outDir: string,
+  input: FailedAssessmentInput,
+): Promise<AssessmentBundle> {
+  await mkdir(dirname(outDir), { recursive: true });
+  await mkdir(outDir);
+
+  const files = {
+    context: join(outDir, "assessment-context.json"),
+    prompt: join(outDir, "agent-prompt.md"),
+    proposal: join(outDir, "agent-proposal.md"),
+    run: join(outDir, "run-metadata.json"),
+  };
+  await writeFile(files.context, JSON.stringify({
+    intent: input.intent,
+    scan: input.scan,
+  }, null, 2) + "\n", "utf8");
+  await writeFile(files.prompt, input.prompt + "\n", "utf8");
+  await writeFile(files.proposal, [
+    "# Assessment not generated",
+    "",
+    `Engine error: ${input.error}`,
+    "",
+    "No live harness changes were applied.",
+  ].join("\n") + "\n", "utf8");
+  await writeFile(files.run, JSON.stringify({
+    engine: input.engine,
+    model: input.model,
+    generatedAt: new Date().toISOString(),
+    status: "failed",
+    error: input.error,
     appliedChanges: false,
   }, null, 2) + "\n", "utf8");
 

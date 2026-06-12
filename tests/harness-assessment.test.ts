@@ -6,6 +6,7 @@ import {
   buildHarnessAssessmentPrompt,
   runHarnessAssessment,
   writeAssessmentBundle,
+  writeFailedAssessmentBundle,
   type AssessmentIntent,
 } from "../src/application/harness-assessment";
 import type { GenerationEngine } from "../src/application/generation-engine";
@@ -94,6 +95,31 @@ describe("harness assessment", () => {
         metrics: { model: "test-model" },
       });
       await expect(writeAssessmentBundle(outDir, result)).rejects.toThrow();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("preserves context and prompt when the engine fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-assessment-failed-"));
+    const outDir = join(root, "review");
+    try {
+      const prompt = buildHarnessAssessmentPrompt(scan, intent);
+      const bundle = await writeFailedAssessmentBundle(outDir, {
+        intent,
+        scan,
+        prompt,
+        engine: "codex",
+        model: "gpt-test",
+        error: "usage limit reached",
+      });
+
+      expect(await readFile(bundle.files.prompt, "utf8")).toContain(intent.desiredState);
+      expect(await readFile(bundle.files.proposal, "utf8")).toContain("usage limit reached");
+      expect(JSON.parse(await readFile(bundle.files.run, "utf8"))).toMatchObject({
+        status: "failed",
+        appliedChanges: false,
+      });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

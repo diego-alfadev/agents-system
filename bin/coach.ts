@@ -10,8 +10,10 @@ import {
   type CleanupPlan,
 } from "../src/application/coach-cleanup";
 import {
+  buildHarnessAssessmentPrompt,
   runHarnessAssessment,
   writeAssessmentBundle,
+  writeFailedAssessmentBundle,
   type AssessmentIntent,
 } from "../src/application/harness-assessment";
 import { scanAgentSetup } from "../src/application/scan-setup";
@@ -121,12 +123,28 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
 
   const scan = await scanAgentSetup();
   const engine = createCliGenerationEngine(engineId);
-  console.log(`\n⚒ Assessing your harness with ${engine.label}...`);
-  const result = await runHarnessAssessment(scan, intent, engine, generationOptions(args));
-  const outDir = resolveUserPath(
+  const options = generationOptions(args);
+  const outDir = resolve(resolveUserPath(
     readFlag(args, "--out") ?? join(process.cwd(), ".gentlesmith-assessments", assessmentTimestamp()),
-  );
-  const bundle = await writeAssessmentBundle(resolve(outDir), result);
+  ));
+  const prompt = buildHarnessAssessmentPrompt(scan, intent);
+  console.log(`\n⚒ Assessing your harness with ${engine.label}...`);
+  let result;
+  try {
+    result = await runHarnessAssessment(scan, intent, engine, options);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const bundle = await writeFailedAssessmentBundle(outDir, {
+      intent,
+      scan,
+      prompt,
+      engine: engineId,
+      model: options.model,
+      error: message,
+    });
+    throw new Error(`${message}\nAssessment attempt saved to ${bundle.directory}`);
+  }
+  const bundle = await writeAssessmentBundle(outDir, result);
 
   console.log(`✓ Assessment proposal completed in ${formatDuration(result.proposal.metrics.durationMs)}.`);
   console.log(`  Bundle: ${bundle.directory}`);

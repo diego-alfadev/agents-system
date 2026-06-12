@@ -130,7 +130,7 @@ async function runEngineCommand(command: EngineCommand, options: GenerationOptio
     const [stdout, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
 
     if (exitCode !== 0) {
-      const detail = stderr.trim() || stdout.trim() || `exit code ${exitCode}`;
+      const detail = summarizeProcessError(stderr || stdout, exitCode);
       throw new Error(`${command.command} failed: ${detail}`);
     }
 
@@ -138,4 +138,19 @@ async function runEngineCommand(command: EngineCommand, options: GenerationOptio
   } finally {
     if (timeout) clearTimeout(timeout);
   }
+}
+
+function summarizeProcessError(output: string, exitCode: number): string {
+  const lines = output.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .filter((line) => !line.startsWith("user"))
+    .filter((line) => !line.startsWith("Act as a Gentlesmith"))
+    .filter((line) => !line.startsWith("Scan evidence (JSON):"));
+  const preferred = lines.filter((line) =>
+    /error|failed|limit|quota|credit|auth|permission|timed out/i.test(line)
+  );
+  const selected = (preferred.length > 0 ? preferred : lines).slice(-3);
+  const summary = selected.join(" | ");
+  return summary.slice(0, 1200) || `exit code ${exitCode}`;
 }
