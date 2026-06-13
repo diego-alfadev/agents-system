@@ -58,6 +58,7 @@ export interface ProfileDraftResult {
   unassignedCapabilities: Array<{ id: string; kind: CapabilityCandidate["kind"]; target: string }>;
   capabilityReview: CapabilityReviewItem[];
   personaReview: PersonaReviewItem[];
+  migrationReadiness: MigrationReadinessItem[];
 }
 
 export interface CapabilityReviewItem {
@@ -73,6 +74,12 @@ export interface PersonaReviewItem {
   path: string;
   owners: string[];
   status: "aligned" | "conflict" | "missing-desired" | "unknown";
+}
+
+export interface MigrationReadinessItem {
+  target: string;
+  status: "ready" | "blocked-persona-ownership" | "review";
+  reason: string;
 }
 
 export async function createProfileDraftFromAssessment(
@@ -100,6 +107,7 @@ export async function createProfileDraftFromAssessment(
   }));
   const capabilityReview = buildCapabilityReview(capabilitySelection.unassigned);
   const personaReview = buildPersonaReview(context);
+  const migrationReadiness = buildMigrationReadiness(personaReview);
   const manifest: ProfileManifestV1 = {
     schemaVersion: 1,
     name: input.draftName,
@@ -153,6 +161,7 @@ export async function createProfileDraftFromAssessment(
         unassignedCapabilities,
         capabilityReview,
         personaReview,
+        migrationReadiness,
         previews,
         appliedChanges: false,
       });
@@ -182,6 +191,7 @@ export async function createProfileDraftFromAssessment(
     unassignedCapabilities,
     capabilityReview,
     personaReview,
+    migrationReadiness,
   };
 }
 
@@ -402,6 +412,37 @@ function buildPersonaReview(context: AssessmentContext): PersonaReviewItem[] {
       }];
     })
     .sort((left, right) => left.target.localeCompare(right.target));
+}
+
+function buildMigrationReadiness(personaReview: PersonaReviewItem[]): MigrationReadinessItem[] {
+  return personaReview.map((item) => {
+    if (item.status === "aligned") {
+      return {
+        target: item.target,
+        status: "ready",
+        reason: "Jarvis is the only detected live persona.",
+      };
+    }
+    if (item.status === "conflict") {
+      return {
+        target: item.target,
+        status: "blocked-persona-ownership",
+        reason: "Jarvis and another persona are both live.",
+      };
+    }
+    if (item.status === "missing-desired" && item.owners.length > 0) {
+      return {
+        target: item.target,
+        status: "blocked-persona-ownership",
+        reason: "A different persona is live; prepending Jarvis would create a conflict.",
+      };
+    }
+    return {
+      target: item.target,
+      status: "review",
+      reason: "Persona ownership could not be established from live evidence.",
+    };
+  });
 }
 
 function targetFromInstructionPath(path: string): string | undefined {

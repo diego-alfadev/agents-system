@@ -172,6 +172,18 @@ describe("assessment profile drafts", () => {
           status: "missing-desired",
         },
       ]);
+      expect(result.migrationReadiness).toEqual([
+        {
+          target: "claude",
+          status: "blocked-persona-ownership",
+          reason: "Jarvis and another persona are both live.",
+        },
+        {
+          target: "codex",
+          status: "blocked-persona-ownership",
+          reason: "A different persona is live; prepending Jarvis would create a conflict.",
+        },
+      ]);
 
       const manifestPath = join(outDir, "gentlesmith.profile.yaml");
       const manifest = await loadProfileManifest(manifestPath);

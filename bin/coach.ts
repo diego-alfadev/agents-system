@@ -140,6 +140,10 @@ async function runDraftCommand(args: string[]): Promise<void> {
     const conflicts = result.personaReview.filter((item) => item.status === "conflict").length;
     const missing = result.personaReview.filter((item) => item.status === "missing-desired").length;
     console.log(`Persona alignment: ${aligned} aligned · ${conflicts} conflict · ${missing} missing Jarvis`);
+    const blocked = result.migrationReadiness.filter((item) => item.status === "blocked-persona-ownership").length;
+    if (blocked > 0) {
+      console.log(`Migration safety: ${blocked} target(s) blocked until persona ownership is resolved`);
+    }
   }
   if (result.previews.length > 0) {
     console.log("Target previews:");
