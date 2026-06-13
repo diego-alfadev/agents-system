@@ -141,6 +141,7 @@ describe("harness assessment", () => {
       false,
     );
     const evidence = {
+      schemaVersion: 2,
       instructionOwnership: [{
         path: "/home/user/.codex/AGENTS.md",
         evidenceClass: "live-instruction",

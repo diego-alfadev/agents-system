@@ -20,6 +20,7 @@ import {
 import { scanAgentSetup } from "../src/application/scan-setup";
 import type { ScanSetupResult } from "../src/application/scan-setup";
 import {
+  assessmentEvidenceNeedsRefresh,
   collectAssessmentEnvironmentEvidence,
   type AssessmentEnvironmentEvidence,
 } from "../src/application/assessment-evidence";
@@ -225,11 +226,16 @@ async function loadAssessmentContext(bundlePath: string): Promise<{
   if (!parsed.intent || !parsed.scan) {
     throw new Error(`Invalid assessment bundle: ${resolved}`);
   }
+  const environmentEvidence = assessmentEvidenceNeedsRefresh(parsed.environmentEvidence)
+    ? await collectAssessmentEnvironmentEvidence(parsed.scan)
+    : parsed.environmentEvidence;
+  if (!environmentEvidence) {
+    throw new Error(`Could not refresh assessment evidence: ${resolved}`);
+  }
   return {
     intent: parsed.intent,
     scan: parsed.scan,
-    environmentEvidence: parsed.environmentEvidence ??
-      await collectAssessmentEnvironmentEvidence(parsed.scan),
+    environmentEvidence,
   };
 }
 
