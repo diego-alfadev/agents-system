@@ -135,6 +135,12 @@ async function runDraftCommand(args: string[]): Promise<void> {
   console.log(`Artifacts: ${result.artifacts.length}`);
   console.log(`Profile capabilities: ${result.capabilities.length}`);
   console.log(`Detected capabilities awaiting review: ${result.unassignedCapabilities.length}`);
+  if (result.personaReview.length > 0) {
+    const aligned = result.personaReview.filter((item) => item.status === "aligned").length;
+    const conflicts = result.personaReview.filter((item) => item.status === "conflict").length;
+    const missing = result.personaReview.filter((item) => item.status === "missing-desired").length;
+    console.log(`Persona alignment: ${aligned} aligned · ${conflicts} conflict · ${missing} missing Jarvis`);
+  }
   if (result.previews.length > 0) {
     console.log("Target previews:");
     for (const preview of result.previews) console.log(`  ${preview.target}: ${preview.path}`);

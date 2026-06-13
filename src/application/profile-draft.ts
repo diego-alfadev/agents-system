@@ -28,6 +28,13 @@ interface AssessmentContext {
     desiredState?: string;
   };
   scan: ScanSetupResult;
+  environmentEvidence?: {
+    instructionOwnership?: Array<{
+      path: string;
+      evidenceClass: "live-instruction" | "rendered-preview";
+      personaOwners: string[];
+    }>;
+  };
 }
 
 export interface CreateProfileDraftInput {
@@ -49,6 +56,23 @@ export interface ProfileDraftResult {
   artifacts: Array<{ ref: string; type: ArtifactType; privacy: Privacy }>;
   capabilities: Array<{ id: string; type: ProfileCapabilityType; targets: string[] }>;
   unassignedCapabilities: Array<{ id: string; kind: CapabilityCandidate["kind"]; target: string }>;
+  capabilityReview: CapabilityReviewItem[];
+  personaReview: PersonaReviewItem[];
+}
+
+export interface CapabilityReviewItem {
+  id: string;
+  kind: CapabilityCandidate["kind"];
+  target: string;
+  disposition: "target-native" | "infrastructure" | "generated-profile";
+  recommendation: "preserve" | "replace-after-validation";
+}
+
+export interface PersonaReviewItem {
+  target: string;
+  path: string;
+  owners: string[];
+  status: "aligned" | "conflict" | "missing-desired" | "unknown";
 }
 
 export async function createProfileDraftFromAssessment(
@@ -74,6 +98,8 @@ export async function createProfileDraftFromAssessment(
     kind,
     target,
   }));
+  const capabilityReview = buildCapabilityReview(capabilitySelection.unassigned);
+  const personaReview = buildPersonaReview(context);
   const manifest: ProfileManifestV1 = {
     schemaVersion: 1,
     name: input.draftName,
@@ -125,6 +151,8 @@ export async function createProfileDraftFromAssessment(
         targets,
         capabilities: capabilities.map(({ id, type, targets }) => ({ id, type, targets: targets ?? [] })),
         unassignedCapabilities,
+        capabilityReview,
+        personaReview,
         previews,
         appliedChanges: false,
       });
@@ -152,6 +180,8 @@ export async function createProfileDraftFromAssessment(
       targets: capability.targets ?? [],
     })),
     unassignedCapabilities,
+    capabilityReview,
+    personaReview,
   };
 }
 
@@ -328,6 +358,58 @@ function selectProfileCapabilities(
     (matchesIntegration ? selected : unassigned).push(candidate);
   }
   return { selected, unassigned };
+}
+
+function buildCapabilityReview(candidates: CapabilityCandidate[]): CapabilityReviewItem[] {
+  return candidates.map((candidate) => {
+    const generatedProfile = candidate.kind === "agent" && candidate.id.startsWith("gentlesmith-");
+    const infrastructure = candidate.kind === "agent" && (
+      candidate.id === "gentle-orchestrator" || candidate.id.startsWith("sdd-")
+    );
+    return {
+      id: candidate.id,
+      kind: candidate.kind,
+      target: candidate.target,
+      disposition: generatedProfile
+        ? "generated-profile"
+        : infrastructure
+          ? "infrastructure"
+          : "target-native",
+      recommendation: generatedProfile ? "replace-after-validation" : "preserve",
+    };
+  });
+}
+
+function buildPersonaReview(context: AssessmentContext): PersonaReviewItem[] {
+  return (context.environmentEvidence?.instructionOwnership ?? [])
+    .filter((entry) => entry.evidenceClass === "live-instruction")
+    .flatMap((entry) => {
+      const target = targetFromInstructionPath(entry.path);
+      if (!target) return [];
+      const owners = [...entry.personaOwners];
+      const hasDesired = owners.includes("gentlesmith-jarvis");
+      return [{
+        target,
+        path: entry.path,
+        owners,
+        status: owners.length === 0
+          ? "unknown" as const
+          : hasDesired && owners.length === 1
+            ? "aligned" as const
+            : hasDesired
+              ? "conflict" as const
+              : "missing-desired" as const,
+      }];
+    })
+    .sort((left, right) => left.target.localeCompare(right.target));
+}
+
+function targetFromInstructionPath(path: string): string | undefined {
+  if (/[\\/]\.claude[\\/](?:CLAUDE|AGENTS)\.md$/i.test(path)) return "claude";
+  if (/[\\/]\.codex[\\/]AGENTS?\.md$/i.test(path)) return "codex";
+  if (/[\\/]\.config[\\/]opencode[\\/]AGENTS\.md$/i.test(path)) return "opencode";
+  if (/[\\/]\.gemini[\\/](?:GEMINI|AGENTS)\.md$/i.test(path)) return "gemini";
+  return undefined;
 }
 
 function capabilityTypeFor(kind: CapabilityCandidate["kind"]): ProfileCapabilityType {

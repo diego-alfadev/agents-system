@@ -90,6 +90,36 @@ describe("assessment profile drafts", () => {
             note: "Choose manually.",
           },
         },
+        environmentEvidence: {
+          schemaVersion: 2,
+          instructionOwnership: [
+            {
+              path: join(root, ".codex", "AGENTS.md"),
+              evidenceClass: "live-instruction",
+              size: 10,
+              sha256: "codex",
+              fileIdentity: "1:1",
+              markers: [],
+              fingerprints: ["gentleman-senior-architect"],
+              personaOwners: ["gentle-ai-gentleman"],
+              hasPersonaConflict: false,
+            },
+            {
+              path: join(root, ".claude", "CLAUDE.md"),
+              evidenceClass: "live-instruction",
+              size: 10,
+              sha256: "claude",
+              fileIdentity: "1:2",
+              markers: [],
+              fingerprints: ["jarvis-persona", "gentleman-senior-architect"],
+              personaOwners: ["gentlesmith-jarvis", "gentle-ai-gentleman"],
+              hasPersonaConflict: true,
+            },
+          ],
+          gentlesmith: { profiles: [], targets: [], renderedOutputs: [] },
+          gentleAi: { installedAgents: [] },
+          warnings: [],
+        },
       }, null, 2));
 
       const result = await createProfileDraftFromAssessment({
@@ -111,6 +141,36 @@ describe("assessment profile drafts", () => {
       expect(result.unassignedCapabilities).toEqual([
         { id: "notify", kind: "hook", target: "codex" },
         { id: "unrelated", kind: "plugin", target: "cursor" },
+      ]);
+      expect(result.capabilityReview).toEqual([
+        {
+          id: "notify",
+          kind: "hook",
+          target: "codex",
+          disposition: "target-native",
+          recommendation: "preserve",
+        },
+        {
+          id: "unrelated",
+          kind: "plugin",
+          target: "cursor",
+          disposition: "target-native",
+          recommendation: "preserve",
+        },
+      ]);
+      expect(result.personaReview).toEqual([
+        {
+          target: "claude",
+          path: join(root, ".claude", "CLAUDE.md"),
+          owners: ["gentlesmith-jarvis", "gentle-ai-gentleman"],
+          status: "conflict",
+        },
+        {
+          target: "codex",
+          path: join(root, ".codex", "AGENTS.md"),
+          owners: ["gentle-ai-gentleman"],
+          status: "missing-desired",
+        },
       ]);
 
       const manifestPath = join(outDir, "gentlesmith.profile.yaml");
