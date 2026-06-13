@@ -59,6 +59,7 @@ export interface RuntimePaths {
   localProfilesDir: string;
   localPresetsDir: string;
   installedTargetsDir: string;
+  engineProfileFile: string;
   stateFile: string;
   renderedDir: string;
   discoveryDir: string;
@@ -116,6 +117,7 @@ export function resolveRuntimePaths(): RuntimePaths {
     localProfilesDir: join(runtimeHome, "profiles"),
     localPresetsDir: join(runtimeHome, "presets"),
     installedTargetsDir: join(runtimeHome, "targets"),
+    engineProfileFile: join(runtimeHome, "engine.yaml"),
     stateFile: join(runtimeHome, "state.yaml"),
     renderedDir: join(runtimeHome, ".last-rendered"),
     discoveryDir: join(runtimeHome, "discovery"),

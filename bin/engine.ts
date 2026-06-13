@@ -1,0 +1,155 @@
+#!/usr/bin/env bun
+
+import { input, select } from "@inquirer/prompts";
+import {
+  createEngineProfile,
+  ENGINE_POSTURES,
+  type EnginePosture,
+  type EngineProfile,
+} from "../src/application/engine-profile";
+import {
+  clearEngineProfile,
+  loadEngineProfile,
+  saveEngineProfile,
+} from "../src/adapters/file-engine-profile-store";
+import {
+  isEngineId,
+  listCliGenerationEngines,
+} from "../src/adapters/cli-generation-engine";
+import type { EngineId } from "../src/application/generation-engine";
+import { ensureRuntimeDirs, resolveRuntimePaths } from "./runtime";
+
+export async function runEngine(args: string[]): Promise<void> {
+  const command = args[0] ?? "status";
+  const paths = resolveRuntimePaths();
+  if (command === "status") {
+    console.log(renderEngineProfile(await loadEngineProfile(paths.engineProfileFile)));
+    return;
+  }
+  if (command === "configure") {
+    const profile = await configureEngineProfile(args.slice(1));
+    console.log("✓ Gentlesmith assistant configured");
+    console.log(renderEngineProfile(profile));
+    return;
+  }
+  if (command === "clear") {
+    await clearEngineProfile(paths.engineProfileFile);
+    console.log("Gentlesmith assistant configuration cleared.");
+    console.log("Offline operations remain available.");
+    return;
+  }
+  if (command === "list") {
+    console.log(renderAvailableEngines());
+    return;
+  }
+  throw new Error("Unknown engine command. Use `gentlesmith engine status|configure|list|clear`.");
+}
+
+export async function configureEngineProfile(args: string[] = []): Promise<EngineProfile> {
+  const paths = resolveRuntimePaths();
+  await ensureRuntimeDirs(paths);
+  const available = listCliGenerationEngines().filter((engine) => engine.available);
+  if (available.length === 0) {
+    throw new Error(
+      "No supported generation engine was found. Offline scan, browse, inspect, render, and export remain available.",
+    );
+  }
+
+  const explicitEngine = readFlag(args, "--engine");
+  if (explicitEngine && !isEngineId(explicitEngine)) {
+    throw new Error(`Unknown engine: ${explicitEngine}.`);
+  }
+  const engine = explicitEngine as EngineId | undefined ?? (
+    process.stdin.isTTY
+      ? await select({
+        message: "Which installed agent should Gentlesmith use?",
+        choices: available.map((candidate) => ({
+          name: `${candidate.label} (${candidate.id})`,
+          value: candidate.id,
+        })),
+      })
+      : undefined
+  );
+  if (!engine) throw new Error("Non-interactive configuration requires --engine.");
+  if (!available.some((candidate) => candidate.id === engine)) {
+    throw new Error(`${engine} is not installed or available on PATH.`);
+  }
+
+  const explicitPosture = readFlag(args, "--posture");
+  if (explicitPosture && !isEnginePosture(explicitPosture)) {
+    throw new Error("--posture must be quality, balanced, economical, or custom.");
+  }
+  const posture = explicitPosture as EnginePosture | undefined ?? (
+    process.stdin.isTTY
+      ? await select({
+        message: "How should Gentlesmith balance quality and cost?",
+        default: "balanced",
+        choices: [
+          { name: "Balanced — recommended default", value: "balanced" },
+          { name: "Best quality — complex assessments and migrations", value: "quality" },
+          { name: "Economical — lower confidence, stronger review required", value: "economical" },
+          { name: "Custom — you control the model and its tradeoffs", value: "custom" },
+        ],
+      })
+      : undefined
+  );
+  if (!posture) throw new Error("Non-interactive configuration requires --posture.");
+
+  const explicitModel = readFlag(args, "--model");
+  const model = explicitModel ?? (
+    process.stdin.isTTY
+      ? await input({
+        message: `Model identifier for ${engine}:`,
+        validate: (value) => value.trim() ? true : "An explicit model is required.",
+      })
+      : undefined
+  );
+  if (!model) throw new Error("Non-interactive configuration requires --model.");
+
+  const profile = createEngineProfile({ engine, model, posture });
+  await saveEngineProfile(paths.engineProfileFile, profile);
+  return profile;
+}
+
+export function renderEngineProfile(profile: EngineProfile | undefined): string {
+  if (!profile) {
+    return [
+      "gentlesmith — assistant",
+      "Not configured.",
+      "",
+      "Offline operations remain available.",
+      "Configure assisted operations with:",
+      "  gentlesmith engine configure",
+    ].join("\n");
+  }
+  return [
+    "gentlesmith — assistant",
+    `Engine:  ${profile.engine}`,
+    `Model:   ${profile.model}`,
+    `Mode:    ${profile.posture}`,
+    `Risk:    ${profile.risk}`,
+    profile.risk === "low-confidence"
+      ? "Warning: proposals require stronger validation and must remain preview-only."
+      : "Assisted operations remain review-first and preview-only.",
+  ].join("\n");
+}
+
+function renderAvailableEngines(): string {
+  return [
+    "gentlesmith — available engines",
+    ...listCliGenerationEngines().map((engine) =>
+      `${engine.available ? "✓" : "·"} ${engine.id.padEnd(8)} ${engine.label}`
+    ),
+  ].join("\n");
+}
+
+function readFlag(args: string[], flag: string): string | undefined {
+  const index = args.indexOf(flag);
+  if (index < 0) return undefined;
+  const value = args[index + 1];
+  return value && !value.startsWith("-") ? value : undefined;
+}
+
+function isEnginePosture(value: string): value is EnginePosture {
+  return ENGINE_POSTURES.includes(value as EnginePosture);
+}

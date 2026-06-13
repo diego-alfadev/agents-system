@@ -71,10 +71,16 @@ For a goal-directed review, use `gentlesmith coach assess`. It asks what you bel
 Choose an engine or model when cost/quality matters:
 
 ```bash
+gentlesmith engine configure
+gentlesmith engine status
 gentlesmith coach assess --engine codex
 gentlesmith coach assess --engine codex --model <model>
 gentlesmith coach assess --from <failed-bundle> --engine gemini --timeout 180
 ```
+
+Assisted operations require an explicit model, either through flags or the saved engine profile in `~/.gentlesmith/engine.yaml`. Gentlesmith never treats an unknown implicit model as an auditable assessment engine. Economical profiles remain available, but are marked `low-confidence` and stay proposal-only.
+
+Offline operations such as scan, browse, inspect, validate, render, preview, import, and export do not require an installed generation engine.
 
 Duration is recorded for every engine. Token counts remain optional metadata because installed-agent CLIs expose usage inconsistently; Gentlesmith does not fabricate estimates.
 

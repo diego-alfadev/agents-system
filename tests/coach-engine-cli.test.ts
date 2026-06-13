@@ -37,6 +37,8 @@ describe("coach engine CLI", () => {
           "cleanup",
           "--engine",
           "opencode",
+          "--model",
+          "opencode/test-model",
         ],
         cwd: workspace,
         env: {

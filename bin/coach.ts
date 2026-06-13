@@ -2,7 +2,7 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { confirm, input, select } from "@inquirer/prompts";
+import { confirm, input } from "@inquirer/prompts";
 import {
   buildCleanupPlan,
   runCleanupCoach,
@@ -29,7 +29,13 @@ import {
   listCliGenerationEngines,
 } from "../src/adapters/cli-generation-engine";
 import type { AgentProposal } from "../src/application/generation-engine";
-import { resolveUserPath } from "./runtime";
+import {
+  resolveGenerationSelection,
+  type GenerationSelection,
+} from "../src/application/engine-profile";
+import { loadEngineProfile } from "../src/adapters/file-engine-profile-store";
+import { configureEngineProfile } from "./engine";
+import { resolveRuntimePaths, resolveUserPath } from "./runtime";
 
 export async function runCoach(args = process.argv.slice(3)): Promise<void> {
   const subcommand = args[0]?.startsWith("-") ? undefined : args[0];
@@ -47,8 +53,16 @@ export async function runCoach(args = process.argv.slice(3)): Promise<void> {
     if (engineValue && !isEngineId(engineValue)) {
       throw new Error(`Unknown engine: ${engineValue}. Use one of: codex, claude, gemini, opencode.`);
     }
-    const result = engineValue && isEngineId(engineValue)
-      ? await runCleanupCoach(scan, createCliGenerationEngine(engineValue), generationOptions(args))
+    const useAssistant = Boolean(engineValue || readFlag(args, "--model") || args.includes("--assistant"));
+    const selection = useAssistant
+      ? await resolveConfiguredSelection(args, { allowOnboarding: process.stdin.isTTY })
+      : undefined;
+    const result = selection
+      ? await runCleanupCoach(
+        scan,
+        createCliGenerationEngine(selection.engine),
+        generationOptions(args, selection.model),
+      )
       : undefined;
     const plan = result?.plan ?? buildCleanupPlan(scan);
     const outPath = readFlag(args, "--out");
@@ -93,14 +107,15 @@ function readRepeatedFlag(args: string[], flag: string): string[] {
 }
 
 async function runAssessmentCommand(args: string[]): Promise<void> {
-  const engineId = await resolveAssessmentEngine(readFlag(args, "--engine"));
+  const selection = await resolveConfiguredSelection(args, { allowOnboarding: process.stdin.isTTY });
+  const engineId = selection.engine;
   const sourceBundle = readFlag(args, "--from");
   const assessmentInput = sourceBundle
     ? await loadAssessmentContext(sourceBundle)
     : await collectFreshAssessmentInput(args);
   const { intent, scan, environmentEvidence } = assessmentInput;
   const engine = createCliGenerationEngine(engineId);
-  const options = generationOptions(args);
+  const options = generationOptions(args, selection.model);
   const outDir = resolve(resolveUserPath(
     readFlag(args, "--out") ??
       (sourceBundle
@@ -108,7 +123,10 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
         : join(process.cwd(), ".gentlesmith-assessments", assessmentTimestamp())),
   ));
   const prompt = buildHarnessAssessmentPrompt(scan, intent, environmentEvidence);
-  console.log(`\n⚒ Assessing your harness with ${engine.label}...`);
+  console.log(`\n⚒ Assessing your harness with ${engine.label} · ${selection.model}...`);
+  if (selection.risk === "low-confidence") {
+    console.log("  Low-confidence engine profile: proposal-only, stronger validation required.");
+  }
   let result;
   try {
     result = await withAssessmentProgress(
@@ -211,28 +229,35 @@ async function loadAssessmentContext(bundlePath: string): Promise<{
   };
 }
 
-async function resolveAssessmentEngine(value: string | undefined) {
-  if (value) {
-    if (!isEngineId(value)) {
-      throw new Error(`Unknown engine: ${value}. Use one of: codex, claude, gemini, opencode.`);
-    }
-    return value;
+async function resolveConfiguredSelection(
+  args: string[],
+  options: { allowOnboarding: boolean },
+): Promise<GenerationSelection> {
+  const engineValue = readFlag(args, "--engine");
+  if (engineValue && !isEngineId(engineValue)) {
+    throw new Error(`Unknown engine: ${engineValue}. Use one of: codex, claude, gemini, opencode.`);
   }
-
-  const available = listCliGenerationEngines().filter((engine) => engine.available);
-  if (available.length === 0) throw new Error("No supported generation engine was found on PATH.");
-  if (!process.stdin.isTTY) return available[0].id;
-  return select({
-    message: "Which installed agent should run the assessment?",
-    choices: available.map((engine) => ({
-      name: `${engine.label} (${engine.id})`,
-      value: engine.id,
-    })),
+  const paths = resolveRuntimePaths();
+  let profile = await loadEngineProfile(paths.engineProfileFile);
+  let selection = resolveGenerationSelection({
+    explicitEngine: engineValue && isEngineId(engineValue) ? engineValue : undefined,
+    explicitModel: readFlag(args, "--model"),
+    profile,
   });
+  if (!selection && options.allowOnboarding) {
+    profile = await configureEngineProfile();
+    selection = resolveGenerationSelection({ profile });
+  }
+  if (!selection) {
+    throw new Error(
+      "Assisted operations require an explicit engine and model. Run `gentlesmith engine configure` or pass --engine and --model.",
+    );
+  }
+  return selection;
 }
 
-function generationOptions(args: string[]) {
-  const model = readFlag(args, "--model");
+function generationOptions(args: string[], selectedModel?: string) {
+  const model = readFlag(args, "--model") ?? selectedModel;
   const timeoutSeconds = readFlag(args, "--timeout");
   const timeoutMs = timeoutSeconds ? Number(timeoutSeconds) * 1000 : undefined;
   if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {

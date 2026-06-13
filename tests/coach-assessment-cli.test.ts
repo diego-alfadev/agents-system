@@ -40,7 +40,16 @@ describe("coach assessment CLI", () => {
       await mkdir(join(home, ".codex"), { recursive: true });
       await mkdir(workspace, { recursive: true });
       await mkdir(fakeBin, { recursive: true });
+      await mkdir(join(home, ".gentlesmith"), { recursive: true });
       await Bun.write(sourcePath, source);
+      await Bun.write(join(home, ".gentlesmith", "engine.yaml"), [
+        "engine: opencode",
+        "model: opencode/test-model",
+        "posture: balanced",
+        "risk: standard",
+        "configuredAt: 2026-06-13T00:00:00.000Z",
+        "",
+      ].join("\n"));
       const fakeOpenCode = join(fakeBin, "opencode");
       const openCodeOutput = Buffer.from([
         JSON.stringify({
@@ -67,8 +76,6 @@ describe("coach assessment CLI", () => {
           join(import.meta.dir, "..", "bin", "distribute.ts"),
           "coach",
           "assess",
-          "--engine",
-          "opencode",
           "--current",
           "One copied global setup",
           "--goal",
@@ -152,6 +159,8 @@ describe("coach assessment CLI", () => {
           sourceBundle,
           "--engine",
           "gemini",
+          "--model",
+          "gemini-test",
           "--out",
           retryBundle,
         ],
