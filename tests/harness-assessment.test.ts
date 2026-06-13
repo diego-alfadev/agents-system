@@ -199,12 +199,15 @@ describe("harness assessment", () => {
   test("writes the entire review into a new isolated bundle", async () => {
     const root = await mkdtemp(join(tmpdir(), "gentlesmith-assessment-"));
     const outDir = join(root, "review");
-    const engine: GenerationEngine = {
-      id: "codex",
-      label: "Fake Codex",
-      available: () => true,
-      generate: async () => ({ content: completeProposal }),
-    };
+      const engine: GenerationEngine = {
+        id: "codex",
+        label: "Fake Codex",
+        available: () => true,
+        generate: async () => ({
+          content: completeProposal,
+          activity: [{ type: "tool", name: "read", status: "completed" }],
+        }),
+      };
 
     try {
       const result = await runHarnessAssessment(scan, intent, engine, { model: "test-model" });
@@ -215,6 +218,9 @@ describe("harness assessment", () => {
         facts: { confirmedCurrentState: "Confirmed." },
         actions: { safeMigrationSequence: "Review first." },
       });
+      expect(JSON.parse(await readFile(bundle.files.activity, "utf8"))).toEqual([
+        { type: "tool", name: "read", status: "completed" },
+      ]);
       expect(JSON.parse(await readFile(bundle.files.context, "utf8")).intent).toEqual(intent);
       expect(JSON.parse(await readFile(bundle.files.run, "utf8"))).toMatchObject({
         engine: "codex",

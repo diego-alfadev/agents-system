@@ -161,6 +161,7 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
   console.log("\nReview:");
   console.log(`  ${bundle.files.proposal}`);
   console.log(`  ${bundle.files.structured}`);
+  console.log(`  ${bundle.files.activity}`);
   console.log(`  ${bundle.files.context}`);
 }
 

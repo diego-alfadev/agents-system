@@ -59,6 +59,7 @@ export interface AssessmentBundle {
     prompt: string;
     proposal: string;
     structured: string;
+    activity: string;
     run: string;
   };
 }
@@ -313,6 +314,7 @@ export async function writeAssessmentBundle(
     prompt: join(outDir, "agent-prompt.md"),
     proposal: join(outDir, "agent-proposal.md"),
     structured: join(outDir, "assessment.json"),
+    activity: join(outDir, "agent-activity.json"),
     run: join(outDir, "run-metadata.json"),
   };
 
@@ -327,6 +329,11 @@ export async function writeAssessmentBundle(
     ...result.structured,
     validationWarnings: result.validationWarnings,
   }, null, 2) + "\n", "utf8");
+  await writeFile(
+    files.activity,
+    JSON.stringify(result.proposal.activity ?? [], null, 2) + "\n",
+    "utf8",
+  );
   await writeFile(files.run, JSON.stringify({
     engine: result.proposal.engine,
     metrics: result.proposal.metrics,
@@ -349,6 +356,7 @@ export async function writeFailedAssessmentBundle(
     prompt: join(outDir, "agent-prompt.md"),
     proposal: join(outDir, "agent-proposal.md"),
     structured: join(outDir, "assessment.json"),
+    activity: join(outDir, "agent-activity.json"),
     run: join(outDir, "run-metadata.json"),
   };
   await writeFile(files.context, JSON.stringify({
@@ -379,6 +387,11 @@ export async function writeFailedAssessmentBundle(
     status: "failed",
     error: input.error,
   }, null, 2) + "\n", "utf8");
+  await writeFile(
+    files.activity,
+    JSON.stringify(input.partialProposal?.activity ?? [], null, 2) + "\n",
+    "utf8",
+  );
   await writeFile(files.run, JSON.stringify({
     engine: input.engine,
     model: input.model,

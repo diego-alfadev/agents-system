@@ -1,6 +1,7 @@
 import {
   ENGINE_IDS,
   type EngineId,
+  type EngineActivityEvent,
   type EngineGeneration,
   type GenerationEngine,
   type GenerationOptions,
@@ -158,6 +159,7 @@ export function parseEngineGeneration(id: EngineId, output: string): EngineGener
   if (id !== "opencode") return { content: output };
 
   const text: string[] = [];
+  const activity: EngineActivityEvent[] = [];
   let usage: EngineGeneration["usage"];
   for (const line of output.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -172,15 +174,35 @@ export function parseEngineGeneration(id: EngineId, output: string): EngineGener
             output?: number;
             total?: number;
           };
+          tool?: string;
+          state?: {
+            status?: string;
+          };
         };
       };
       if (event.type === "text" && event.part?.text) text.push(event.part.text);
-      if (event.type === "step_finish" && event.part?.tokens) {
-        usage = {
-          inputTokens: event.part.tokens.input,
-          outputTokens: event.part.tokens.output,
-          totalTokens: event.part.tokens.total,
-        };
+      if (event.type === "step_start") {
+        activity.push({ type: "step", status: "started" });
+      }
+      if (event.type === "tool_use" || event.part?.type === "tool") {
+        activity.push({
+          type: "tool",
+          name: event.part?.tool,
+          status: event.part?.state?.status ?? "observed",
+        });
+      }
+      if (event.type === "reasoning" || event.part?.type === "reasoning") {
+        activity.push({ type: "reasoning", status: "observed" });
+      }
+      if (event.type === "step_finish") {
+        activity.push({ type: "step", status: "completed" });
+        if (event.part?.tokens) {
+          usage = {
+            inputTokens: event.part.tokens.input,
+            outputTokens: event.part.tokens.output,
+            totalTokens: event.part.tokens.total,
+          };
+        }
       }
     } catch {
       continue;
@@ -190,6 +212,7 @@ export function parseEngineGeneration(id: EngineId, output: string): EngineGener
   return {
     content: text.join("\n"),
     usage,
+    activity,
   };
 }
 

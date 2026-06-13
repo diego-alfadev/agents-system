@@ -25,6 +25,7 @@ export interface GenerationEngine {
 
 export interface EngineGeneration {
   content: string;
+  activity?: EngineActivityEvent[];
   usage?: {
     inputTokens?: number;
     outputTokens?: number;
@@ -32,9 +33,16 @@ export interface EngineGeneration {
   };
 }
 
+export interface EngineActivityEvent {
+  type: "step" | "tool" | "reasoning";
+  name?: string;
+  status: string;
+}
+
 export interface AgentProposal {
   engine: EngineId;
   content: string;
+  activity?: EngineActivityEvent[];
   metrics: {
     durationMs: number;
     model?: string;
@@ -66,6 +74,7 @@ export async function generateAgentProposal(
   return {
     engine: engine.id,
     content,
+    ...(generated.activity?.length ? { activity: generated.activity } : {}),
     metrics: {
       durationMs,
       model: options.model,

@@ -68,7 +68,9 @@ Supported engines are Codex, Claude Code, Gemini CLI, and OpenCode. The engine r
 
 For a goal-directed review, use `gentlesmith coach assess`. It asks what you believe exists, what outcome you want, what must be preserved, and whether profile suggestions are actually useful. The scan, exact prompt, proposal, and run metadata are written into a new `.gentlesmith-assessments/<timestamp>/` bundle. Nothing is applied to the live harness.
 
-Successful bundles also contain `assessment.json`, which separates confirmed facts, interpretations, proposed actions, and missing evidence. Gentlesmith runs deterministic checks over this structure and surfaces contradictions such as claiming a rendered preview is live, asserting an unsupported persona owner, or proposing an apply command before per-target review.
+Successful bundles also contain `assessment.json`, which separates confirmed facts, interpretations, proposed actions, and missing evidence. Gentlesmith runs deterministic checks over this structure and surfaces contradictions such as claiming a rendered preview is live, asserting an unsupported persona owner, proposing an apply command before per-target review, or inventing an adapter configuration key.
+
+When the selected CLI exposes structured events, `agent-activity.json` records a privacy-safe trace of steps and tool names. It deliberately excludes tool arguments, tool results, file contents, and private reasoning.
 
 Choose an engine or model when cost/quality matters:
 

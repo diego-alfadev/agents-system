@@ -138,6 +138,14 @@ describe("CLI generation engine adapters", () => {
   test("parses OpenCode JSONL content and real token usage", () => {
     const output = [
       JSON.stringify({ type: "step_start", part: { type: "step-start" } }),
+      JSON.stringify({
+        type: "tool_use",
+        part: { type: "tool", tool: "read", state: { status: "completed", input: { path: "/secret" } } },
+      }),
+      JSON.stringify({
+        type: "reasoning",
+        part: { type: "reasoning", text: "private chain of thought" },
+      }),
       JSON.stringify({ type: "text", part: { type: "text", text: "Assessment complete." } }),
       JSON.stringify({
         type: "step_finish",
@@ -155,6 +163,14 @@ describe("CLI generation engine adapters", () => {
         outputTokens: 300,
         totalTokens: 1500,
       },
+      activity: [
+        { type: "step", status: "started" },
+        { type: "tool", name: "read", status: "completed" },
+        { type: "reasoning", status: "observed" },
+        { type: "step", status: "completed" },
+      ],
     });
+    expect(JSON.stringify(parseEngineGeneration("opencode", output))).not.toContain("/secret");
+    expect(JSON.stringify(parseEngineGeneration("opencode", output))).not.toContain("private chain");
   });
 });
