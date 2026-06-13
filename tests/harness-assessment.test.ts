@@ -137,6 +137,7 @@ describe("harness assessment", () => {
     const structured = parseStructuredAssessment(
       completeProposal
         .replace("Confirmed.", "Jarvis is active in every live agent.")
+        .replace("No changes.", "Use a setting like `personaMode: \"disabled\"` to disable persona writes.")
         .replace("Review first.", "Run `gentlesmith sync --apply` everywhere."),
       false,
     );
@@ -158,10 +159,41 @@ describe("harness assessment", () => {
       warnings: [],
     } as AssessmentEnvironmentEvidence;
 
+    expect(structured.actions.proposedModularChanges).toContain("personaMode");
+    expect(JSON.stringify(evidence).toLowerCase()).not.toContain("personamode");
+    expect([
+      ...structured.actions.proposedModularChanges.matchAll(
+        /\b(?:setting|key|field|option)\b[^.\n`]*`([^`]+)`/gi,
+      ),
+    ]).toHaveLength(1);
     expect(validateStructuredAssessment(structured, evidence)).toEqual([
       "Confirmed state claims Jarvis is live, but no live instruction evidence has the Gentlesmith Jarvis owner.",
       "Migration proposes an apply command. Keep the assessment preview-only until conflicts are resolved per target.",
+      "Proposal references unverified configuration key `personaMode`. Move it to missing evidence until the adapter verifies it.",
     ]);
+  });
+
+  test("does not conflate separate live facts with a rendered-preview paragraph", () => {
+    const structured = parseStructuredAssessment(
+      completeProposal.replace(
+        "Confirmed.",
+        [
+          "- The Codex instruction file is live.",
+          "",
+          "- `.last-rendered/codex.md` contains the intended Jarvis preview.",
+        ].join("\n"),
+      ),
+      false,
+    );
+    const evidence = {
+      schemaVersion: 2,
+      instructionOwnership: [],
+      gentlesmith: { profiles: [], targets: [], renderedOutputs: [] },
+      gentleAi: { installedAgents: [], backups: [] },
+      warnings: [],
+    } as AssessmentEnvironmentEvidence;
+
+    expect(validateStructuredAssessment(structured, evidence)).toEqual([]);
   });
 
   test("writes the entire review into a new isolated bundle", async () => {

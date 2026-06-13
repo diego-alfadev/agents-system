@@ -168,18 +168,25 @@ export function validateStructuredAssessment(
 ): string[] {
   const warnings: string[] = [];
   const confirmed = assessment.facts.confirmedCurrentState;
+  const confirmedBlocks = confirmed.split(/\n\s*\n/);
   const liveOwners = new Set(
     evidence?.instructionOwnership
       .filter((entry) => entry.evidenceClass === "live-instruction")
       .flatMap((entry) => entry.personaOwners) ?? [],
   );
-  if (/\bjarvis\b/i.test(confirmed) && !liveOwners.has("gentlesmith-jarvis")) {
+  if (
+    confirmedBlocks.some((block) => /\bjarvis\b/i.test(block) && /\b(live|active|applied)\b/i.test(block)) &&
+    !liveOwners.has("gentlesmith-jarvis")
+  ) {
     warnings.push(
       "Confirmed state claims Jarvis is live, but no live instruction evidence has the Gentlesmith Jarvis owner.",
     );
   }
   if (
-    /\b(gentleman|senior architect)\b/i.test(confirmed) &&
+    confirmedBlocks.some((block) =>
+      /\b(gentleman|senior architect)\b/i.test(block) &&
+      /\b(live|active|applied)\b/i.test(block)
+    ) &&
     !liveOwners.has("gentle-ai-gentleman")
   ) {
     warnings.push(
@@ -193,10 +200,24 @@ export function validateStructuredAssessment(
       "Migration proposes an apply command. Keep the assessment preview-only until conflicts are resolved per target.",
     );
   }
-  if (/\.last-rendered/i.test(confirmed) && /\b(live|active|applied)\b/i.test(confirmed)) {
+  if (confirmedBlocks.some((block) =>
+    /\.last-rendered/i.test(block) && /\b(live|active|applied)\b/i.test(block)
+  )) {
     warnings.push(
       "Confirmed state treats rendered-preview evidence as live. Rendered output does not prove target application.",
     );
+  }
+  const serializedEvidence = JSON.stringify(evidence ?? {}).toLowerCase();
+  for (const match of actions.matchAll(/\b(?:setting|key|field|option)\b[^.\n`]*`([^`]+)`/gi)) {
+    const key = /^([a-z][a-z0-9_-]*)\s*(?::|$)/i.exec(match[1].trim())?.[1];
+    if (
+      key &&
+      !serializedEvidence.includes(key.toLowerCase())
+    ) {
+      warnings.push(
+        `Proposal references unverified configuration key \`${key}\`. Move it to missing evidence until the adapter verifies it.`,
+      );
+    }
   }
   return warnings;
 }
