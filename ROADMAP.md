@@ -157,7 +157,8 @@ The first three iterations should produce a trustworthy end-to-end dogfood resul
 - [x] Distinguish live instruction evidence from rendered previews and detect competing persona ownership.
 - [x] Record target destination file identity so aliases do not appear as different sources.
 - [x] Parse assessment proposals into a validated structure for human-vs-agent comparison.
-- [ ] Normalize observable engine events: model, tool calls, inspected files, duration, tokens, and errors.
+- [x] Start normalizing observable engine events with privacy-safe OpenCode steps/tool names plus model, duration, tokens, and errors.
+- [ ] Extend structured activity capture to Codex, Claude Code, and Gemini CLI adapters.
 - [x] Start validating model claims against deterministic ownership and migration-safety evidence.
 - [ ] Generate a reviewable profile draft with detected capabilities wired into Profile v1, unresolved gaps, and private/local assumptions.
 - [ ] Keep scan output safe by default: never persist secret values, only references such as `${env:KEY}`.
