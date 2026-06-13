@@ -45,11 +45,37 @@ describe("assessment profile drafts", () => {
       await mkdir(join(root, ".codex"), { recursive: true });
       await mkdir(join(root, ".claude"), { recursive: true });
       await Bun.write(join(root, ".codex", "AGENTS.md"), [
+        "## Rules",
+        "",
+        "Keep answers short.",
+        "",
+        "```markdown",
+        "## Personality",
+        "Example only; preserve this fenced content.",
+        "```not-a-closing-fence",
+        "## Personality",
+        "Still fenced; preserve this too.",
+        "```",
+        "",
+        "## Persona Scope Notes",
+        "",
+        "Preserve unknown scope notes.",
+        "",
+        "## Personality",
+        "",
         "Senior Architect, 15+ years experience, GDE & MVP.",
+        "",
+        "## Contextual Skill Loading (MANDATORY)",
+        "",
+        "Load the matching skill.",
         "",
         "<!-- gentle-ai:engram-protocol -->",
         "Keep persistent memory.",
         "<!-- /gentle-ai:engram-protocol -->",
+        "",
+        "<!-- gentle-ai:sdd-orchestrator -->",
+        "Keep Codex SDD orchestration.",
+        "<!-- /gentle-ai:sdd-orchestrator -->",
         "",
       ].join("\n"));
       await Bun.write(join(root, ".claude", "CLAUDE.md"), [
@@ -64,6 +90,10 @@ describe("assessment profile drafts", () => {
         "<!-- gentle-ai:persona -->",
         "Senior Architect, 15+ years experience, GDE & MVP.",
         "<!-- /gentle-ai:persona -->",
+        "",
+        "## Personality",
+        "",
+        "Senior Architect, 15+ years experience, GDE & MVP.",
         "",
       ].join("\n"));
       await Bun.write(join(assessmentDir, "assessment-context.json"), JSON.stringify({
@@ -208,14 +238,24 @@ describe("assessment profile drafts", () => {
           reason: "A different persona is live; prepending Jarvis would create a conflict.",
         },
       ]);
-      expect(result.migrationPreviews.map((preview) => preview.target)).toEqual(["claude"]);
-      await expect(readFile(join(outDir, "migration-previews", "codex.md"), "utf8")).rejects.toThrow();
+      expect(result.migrationPreviews.map((preview) => preview.target)).toEqual(["claude", "codex"]);
       const claudeMigration = await readFile(join(outDir, "migration-previews", "claude.md"), "utf8");
       expect(claudeMigration).toContain("Be precise and challenge weak assumptions.");
       expect(claudeMigration).toContain("Keep SDD orchestration.");
       expect(claudeMigration).not.toContain("gentle-ai:persona");
       expect(claudeMigration).not.toContain("Senior Architect, 15+ years experience, GDE & MVP.");
       expect(claudeMigration).not.toContain("Old Jarvis overlay.");
+      expect(claudeMigration).not.toContain("## Personality");
+      const codexMigration = await readFile(join(outDir, "migration-previews", "codex.md"), "utf8");
+      expect(codexMigration).toContain("Be precise and challenge weak assumptions.");
+      expect(codexMigration).toContain("Keep answers short.");
+      expect(codexMigration).toContain("Example only; preserve this fenced content.");
+      expect(codexMigration).toContain("Still fenced; preserve this too.");
+      expect(codexMigration).toContain("Preserve unknown scope notes.");
+      expect(codexMigration).toContain("Load the matching skill.");
+      expect(codexMigration).toContain("Keep persistent memory.");
+      expect(codexMigration).toContain("Keep Codex SDD orchestration.");
+      expect(codexMigration).not.toContain("Senior Architect, 15+ years experience, GDE & MVP.");
 
       const manifestPath = join(outDir, "gentlesmith.profile.yaml");
       const manifest = await loadProfileManifest(manifestPath);

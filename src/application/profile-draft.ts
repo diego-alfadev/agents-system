@@ -83,6 +83,25 @@ export interface MigrationReadinessItem {
   reason: string;
 }
 
+type MigrationStrategy = "marked-persona" | "section-aware-persona";
+
+interface MigrationPreviewPlan {
+  target: string;
+  path: string;
+  sourcePath: string;
+  strategy: MigrationStrategy;
+}
+
+const GENTLEMAN_PERSONA_FINGERPRINT = "Senior Architect, 15+ years experience, GDE & MVP";
+const PERSONA_SECTION_HEADINGS = new Set([
+  "personality",
+  "language",
+  "tone",
+  "philosophy",
+  "expertise",
+  "behavior",
+]);
+
 export async function createProfileDraftFromAssessment(
   input: CreateProfileDraftInput,
 ): Promise<ProfileDraftResult> {
@@ -215,25 +234,28 @@ async function buildMigrationPreviewPlans(
   personaReview: PersonaReviewItem[],
   homeDir: string,
   outDir: string,
-): Promise<Array<{ target: string; path: string; sourcePath: string }>> {
-  const plans: Array<{ target: string; path: string; sourcePath: string }> = [];
+): Promise<MigrationPreviewPlan[]> {
+  const plans: MigrationPreviewPlan[] = [];
   for (const item of personaReview) {
     const sourcePath = await resolveSafeLiveInstructionPath(homeDir, item.path);
     const current = await readFile(sourcePath, "utf8");
     const hasOwnedPersonaBlock =
       /<!-- gentle-ai:persona -->[\s\S]*?<!-- \/gentle-ai:persona -->/.test(current);
-    if (item.status !== "aligned" && !hasOwnedPersonaBlock) continue;
+    const canDecomposeUnmarkedPersona =
+      item.status !== "aligned" && decomposeUnmarkedGentlemanPersona(current) !== undefined;
+    if (!hasOwnedPersonaBlock && !canDecomposeUnmarkedPersona) continue;
     plans.push({
       target: item.target,
       path: join(outDir, "migration-previews", `${item.target}.md`),
       sourcePath: item.path,
+      strategy: hasOwnedPersonaBlock ? "marked-persona" : "section-aware-persona",
     });
   }
   return plans;
 }
 
 async function writeOwnershipMigrationPreviews(input: {
-  previews: Array<{ target: string; path: string; sourcePath: string }>;
+  previews: MigrationPreviewPlan[];
   graph: Awaited<ReturnType<typeof buildResourceGraph>>;
   homeDir: string;
 }): Promise<void> {
@@ -249,10 +271,20 @@ async function writeOwnershipMigrationPreviews(input: {
       rendered,
       "<!-- /gentle-ai-overlay:gentlesmith -->",
     ].join("\n");
-    const preserved = current
+    const withoutOwnedBlocks = current
       .replace(/<!-- gentle-ai-overlay:gentlesmith -->[\s\S]*?<!-- \/gentle-ai-overlay:gentlesmith -->/g, "")
-      .replace(/<!-- gentle-ai:persona -->[\s\S]*?<!-- \/gentle-ai:persona -->/g, "")
-      .trim();
+      .replace(/<!-- gentle-ai:persona -->[\s\S]*?<!-- \/gentle-ai:persona -->/g, "");
+    const hasRemainingGentlemanPersona = withoutOwnedBlocks
+      .toLowerCase()
+      .includes(GENTLEMAN_PERSONA_FINGERPRINT.toLowerCase());
+    const preserved = (
+      preview.strategy === "section-aware-persona" || hasRemainingGentlemanPersona
+        ? decomposeUnmarkedGentlemanPersona(withoutOwnedBlocks)
+        : withoutOwnedBlocks
+    )?.trim();
+    if (preserved === undefined) {
+      throw new Error(`Could not safely decompose unmarked persona for ${preview.target}.`);
+    }
     const content = [
       `<!-- gentlesmith-migration-preview target=${preview.target} -->`,
       ownedBlock,
@@ -266,6 +298,77 @@ async function writeOwnershipMigrationPreviews(input: {
       await handle.close();
     }
   }
+}
+
+function decomposeUnmarkedGentlemanPersona(content: string): string | undefined {
+  if (!content.toLowerCase().includes(GENTLEMAN_PERSONA_FINGERPRINT.toLowerCase())) {
+    return undefined;
+  }
+
+  const matches = findMarkdownH2Sections(content);
+  if (matches.length === 0) return undefined;
+
+  const retained = [content.slice(0, matches[0].index)];
+  let removedPersonaSection = false;
+  for (let index = 0; index < matches.length; index += 1) {
+    const match = matches[index];
+    const start = match.index;
+    const end = matches[index + 1]?.index ?? content.length;
+    const section = content.slice(start, end);
+    const heading = normalizeSectionHeading(match.heading);
+    const isPersonaSection =
+      PERSONA_SECTION_HEADINGS.has(heading) || heading === "persona scope";
+
+    if (!isPersonaSection) {
+      retained.push(section);
+      continue;
+    }
+    if (section.includes("<!-- gentle-ai:")) return undefined;
+    removedPersonaSection = true;
+  }
+
+  if (!removedPersonaSection) return undefined;
+  const decomposed = retained.join("");
+  if (decomposed.toLowerCase().includes(GENTLEMAN_PERSONA_FINGERPRINT.toLowerCase())) {
+    return undefined;
+  }
+  return decomposed;
+}
+
+function findMarkdownH2Sections(content: string): Array<{ index: number; heading: string }> {
+  const sections: Array<{ index: number; heading: string }> = [];
+  let offset = 0;
+  let fence: { marker: "`" | "~"; length: number } | undefined;
+
+  for (const line of content.match(/[^\n]*(?:\n|$)/g) ?? []) {
+    const withoutNewline = line.replace(/\r?\n$/, "");
+    const fenceMatch = withoutNewline.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0] as "`" | "~";
+      if (!fence) {
+        fence = { marker, length: fenceMatch[1].length };
+      } else if (
+        fence.marker === marker &&
+        fenceMatch[1].length >= fence.length &&
+        withoutNewline.slice(fenceMatch[0].length).trim() === ""
+      ) {
+        fence = undefined;
+      }
+    } else if (!fence) {
+      const headingMatch = withoutNewline.match(/^##\s+(.+)$/);
+      if (headingMatch) sections.push({ index: offset, heading: headingMatch[1] });
+    }
+    offset += line.length;
+  }
+  return sections;
+}
+
+function normalizeSectionHeading(heading: string): string {
+  return heading
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
 }
 
 async function writeTargetPreviews(
