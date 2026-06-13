@@ -14,6 +14,35 @@ The near-term product must optimize for **time-to-value under 5 minutes**: scan 
 
 Strategic rule: first model capabilities as first-class profile resources, then automate adapter-specific writes. Do not build broad "scan everything" or MCP-server automation before the profile model and safety checks can represent what they discover or mutate.
 
+## Current progress — 2026-06-13
+
+**Estimated completion toward a useful public beta: 72%.**
+
+This percentage measures the product loop, not the number of checked boxes:
+
+```text
+discover → understand → compose → validate → preview → apply → maintain
+```
+
+| Product slice | Progress | Remaining focused iterations |
+|---|---:|---:|
+| Profile model, resource graph, privacy, export | 90% | 1 |
+| Scan and deterministic harness discovery | 82% | 1–2 |
+| Agent-assisted assessment and generation bridge | 68% | 2 |
+| Safe target adapters and capability writes | 48% | 2–3 |
+| Unified TUI and first-run experience | 42% | 2–3 |
+| Beta lifecycle, upgrade path, and real-user validation | 35% | 2+ |
+
+### Next five iterations
+
+1. **Engine profiles** — deferred onboarding, explicit agent/model selection, quality/cost posture, risk warnings, and auditable run metadata.
+2. **Assessment v2** — structured proposal schema, observable execution trace, deterministic fact validation, and human-vs-agent comparison.
+3. **Jarvis dogfood migration** — generate a reviewable Profile v1 draft and preview one target at a time without mutating the live harness.
+4. **Native capability preservation** — portable semantic resources plus target-native opaque extensions and degradation warnings.
+5. **Unified TUI path** — make the default `gentlesmith` command cover scan, assess, forge, inspect, preview, and engine configuration.
+
+The first three iterations should produce a trustworthy end-to-end dogfood result. The remaining two turn that result into the public beta experience.
+
 ## P0 — Forge-first runtime
 
 - [x] Runtime state lives outside the repo in `~/.gentlesmith`.
@@ -117,11 +146,39 @@ Strategic rule: first model capabilities as first-class profile resources, then 
 - [x] Write scan evidence, exact prompt, proposal, and run metadata into an isolated review bundle.
 - [x] Keep additional profile suggestions opt-in instead of inferring unwanted scenarios.
 - [x] Allow explicit engine/model selection and record generation duration without fabricating token counts.
+- [x] Capture OpenCode token usage from its structured event stream.
+- [x] Preserve failed/incomplete assessment attempts as retryable bundles.
+- [x] Distinguish live instruction evidence from rendered previews and detect competing persona ownership.
+- [x] Record target destination file identity so aliases do not appear as different sources.
 - [ ] Parse assessment proposals into a validated structure for human-vs-agent comparison.
+- [ ] Normalize observable engine events: model, tool calls, inspected files, duration, tokens, and errors.
+- [ ] Validate model claims against deterministic evidence before presenting migration advice.
 - [ ] Generate a reviewable profile draft with detected capabilities wired into Profile v1, unresolved gaps, and private/local assumptions.
 - [ ] Keep scan output safe by default: never persist secret values, only references such as `${env:KEY}`.
 - [x] Add a short success path: `scan` → `import jarvis`.
 - [ ] Add a full short success path: `scan/import` → `status` → `v1 inspect` → preview apply.
+
+## P8.5 — Generation engine policy
+
+- [ ] Keep scan, browse, inspect, validate, render, preview, import, and export usable without an installed agent.
+- [ ] Trigger engine onboarding only before the first generative operation.
+- [ ] Discover installed engines and available models through target adapters where supported.
+- [x] Save an explicit engine profile: agent, model, quality/cost posture, and risk level.
+- [x] Never run an auditable assessment with an unknown implicit model.
+- [ ] Show the active engine profile in the TUI before execution.
+- [x] Treat economical/free models as lower-confidence proposal engines, not as automatic migration authorities.
+- [x] Require preview-only migration warnings for low-confidence engines.
+- [x] Preserve a custom mode for power users and future local/OpenAI-compatible providers.
+
+## P8.6 — Portable core without native capability loss
+
+- [ ] Model portable semantic intent separately from target-native implementation.
+- [ ] Preserve unsupported native resources as opaque, exportable target extensions instead of flattening or deleting them.
+- [ ] Report translation quality as exact, degraded, target-only, or unsupported.
+- [ ] Represent custom agents/chat modes as more than persona: instructions, model policy, tool policy, and handoffs.
+- [ ] Keep agentic workflows as skills/procedures unless the runtime guarantees deterministic execution.
+- [ ] Treat playbooks as an imported skill/procedure shape until a stable cross-harness contract emerges.
+- [ ] Allow verified adapter knowledge, model inference, and external research to coexist with explicit provenance.
 
 ## P9 — Agent-facing Gentlesmith MCP
 
