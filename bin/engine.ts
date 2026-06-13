@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { input, select } from "@inquirer/prompts";
+import { input, search, select } from "@inquirer/prompts";
 import {
   createEngineProfile,
   ENGINE_POSTURES,
@@ -13,6 +13,7 @@ import {
   saveEngineProfile,
 } from "../src/adapters/file-engine-profile-store";
 import {
+  discoverCliModels,
   isEngineId,
   listCliGenerationEngines,
 } from "../src/adapters/cli-generation-engine";
@@ -97,18 +98,42 @@ export async function configureEngineProfile(args: string[] = []): Promise<Engin
 
   const explicitModel = readFlag(args, "--model");
   const model = explicitModel ?? (
-    process.stdin.isTTY
-      ? await input({
-        message: `Model identifier for ${engine}:`,
-        validate: (value) => value.trim() ? true : "An explicit model is required.",
-      })
-      : undefined
+    process.stdin.isTTY ? await chooseModel(engine) : undefined
   );
   if (!model) throw new Error("Non-interactive configuration requires --model.");
 
   const profile = createEngineProfile({ engine, model, posture });
   await saveEngineProfile(paths.engineProfileFile, profile);
   return profile;
+}
+
+async function chooseModel(engine: EngineId): Promise<string> {
+  const discovered = await discoverCliModels(engine);
+  if (discovered.length === 0) {
+    return input({
+      message: "Which model should power Gentlesmith's AI help?",
+      validate: (value) => value.trim() ? true : "An explicit model is required.",
+    });
+  }
+  const custom = "__custom_model__";
+  const selected = await search<string>({
+    message: "Which model should power Gentlesmith's AI help?",
+    source: (term) => {
+      const normalized = term?.trim().toLowerCase();
+      const matches = normalized
+        ? discovered.filter((model) => model.toLowerCase().includes(normalized))
+        : discovered;
+      return [
+        ...matches.slice(0, 40).map((model) => ({ name: model, value: model })),
+        { name: "Enter another model…", value: custom },
+      ];
+    },
+  });
+  if (selected !== custom) return selected;
+  return input({
+    message: "Model identifier:",
+    validate: (value) => value.trim() ? true : "An explicit model is required.",
+  });
 }
 
 export function renderEngineProfile(profile: EngineProfile | undefined): string {

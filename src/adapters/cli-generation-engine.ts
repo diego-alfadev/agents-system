@@ -115,6 +115,45 @@ export function listCliGenerationEngines(): Array<{
   });
 }
 
+export async function discoverCliModels(id: EngineId): Promise<string[]> {
+  if (id !== "opencode") return [];
+  const process = Bun.spawn({
+    cmd: ["opencode", "models"],
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const stdoutPromise = new Response(process.stdout).text();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const exitCode = await Promise.race([
+      process.exited,
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => {
+          process.kill();
+          reject(new Error("model discovery timed out"));
+        }, 10_000);
+      }),
+    ]);
+    if (exitCode !== 0) return [];
+    return parseModelList(id, await stdoutPromise);
+  } catch {
+    await stdoutPromise.catch(() => "");
+    return [];
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
+export function parseModelList(id: EngineId, output: string): string[] {
+  if (id !== "opencode") return [];
+  return Array.from(new Set(
+    output.split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => /^[a-z0-9._-]+\/[a-z0-9._-]+$/i.test(line)),
+  ));
+}
+
 export function parseEngineGeneration(id: EngineId, output: string): EngineGeneration {
   if (id !== "opencode") return { content: output };
 

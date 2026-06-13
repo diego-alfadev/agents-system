@@ -8,6 +8,7 @@ import {
   buildEngineCommand,
   isEngineId,
   parseEngineGeneration,
+  parseModelList,
 } from "../src/adapters/cli-generation-engine";
 
 describe("generation engine port", () => {
@@ -119,6 +120,19 @@ describe("CLI generation engine adapters", () => {
   test("validates supported engine ids", () => {
     expect(isEngineId("codex")).toBe(true);
     expect(isEngineId("unknown")).toBe(false);
+  });
+
+  test("parses discoverable OpenCode models without duplicates or noise", () => {
+    expect(parseModelList("opencode", [
+      "opencode/big-pickle",
+      "opencode/gpt-5.4-mini",
+      "opencode/big-pickle",
+      "",
+    ].join("\n"))).toEqual([
+      "opencode/big-pickle",
+      "opencode/gpt-5.4-mini",
+    ]);
+    expect(parseModelList("codex", "gpt-5.4-mini")).toEqual([]);
   });
 
   test("parses OpenCode JSONL content and real token usage", () => {

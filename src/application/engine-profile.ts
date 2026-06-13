@@ -25,6 +25,14 @@ export function engineRiskForPosture(posture: EnginePosture): EngineRisk {
   return posture === "economical" ? "low-confidence" : "standard";
 }
 
+export function engineProfileSummary(profile: EngineProfile | undefined): string {
+  if (!profile) return "AI help: setup when needed";
+  if (profile.risk === "low-confidence") {
+    return `AI help: ${profile.posture} · review carefully`;
+  }
+  return `AI help: ${profile.posture} · ready`;
+}
+
 export function createEngineProfile(input: {
   engine: EngineId;
   model: string;

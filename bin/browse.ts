@@ -22,6 +22,8 @@ import {
 } from "./runtime";
 import { discoverRuntime, summarizeDiscovery } from "./discovery";
 import { scanAgentSetup, type SourceCandidate } from "../src/application/scan-setup";
+import { loadEngineProfile } from "../src/adapters/file-engine-profile-store";
+import { engineProfileSummary } from "../src/application/engine-profile";
 
 const PATHS = resolveRuntimePaths();
 
@@ -417,6 +419,29 @@ async function showDiscovery() {
   for (const line of summarizeDiscovery(snapshot)) console.log(`  - ${line}`);
   console.log("");
   await pause();
+}
+
+async function showAssistantSettings() {
+  banner("AI Help");
+  const profile = await loadEngineProfile(PATHS.engineProfileFile);
+  if (profile) {
+    console.log(`  ${c.green("●")} ${engineProfileSummary(profile)}`);
+    console.log(`  ${c.dim(`${profile.engine} · ${profile.model}`)}`);
+  } else {
+    console.log(`  ${c.dim("Gentlesmith will ask before the first task that needs AI help.")}`);
+    console.log(`  ${c.dim("Scanning, browsing, editing, previewing, and exporting still work offline.")}`);
+  }
+  console.log("");
+  const action = await select({
+    message: "AI help settings:",
+    choices: [
+      { name: profile ? "Change quality, agent, or model" : "Set up AI help", value: "configure" },
+      ...(profile ? [{ name: "Disable saved AI help", value: "clear" }] : []),
+      { name: "Back", value: "back" },
+    ],
+  });
+  if (action === "configure") runGentlesmith(["engine", "configure"]);
+  if (action === "clear") runGentlesmith(["engine", "clear"]);
 }
 
 async function showSkills() {
@@ -973,6 +998,8 @@ export async function runBrowse(): Promise<void> {
     const profiles = await loadProfiles();
     const targets = await loadTargets();
     console.log(`  ${c.dim(`${fragments.length} fragments  ·  ${profiles.length} profiles  ·  ${targets.length} installed targets`)}\n`);
+    const assistant = await loadEngineProfile(PATHS.engineProfileFile);
+    console.log(`  ${c.dim(engineProfileSummary(assistant))}\n`);
 
     let action: string;
     try {
@@ -995,6 +1022,7 @@ export async function runBrowse(): Promise<void> {
           { name: `${c.cyan("◉")} View skills`, value: "skills" },
           { name: `${c.cyan("◉")} Advanced: view targets`, value: "targets" },
           new Separator(c.dim("── manage ──")),
+          { name: `${c.green("✦")} AI help settings`, value: "assistant" },
           { name: `${c.green("✎")} Edit a profile`, value: "edit" },
           { name: `${c.green("+")} Advanced: create profile manually`, value: "create" },
           { name: `${c.green("+")} Advanced: new local fragment`, value: "scaffold" },
@@ -1025,6 +1053,7 @@ export async function runBrowse(): Promise<void> {
         case "detail": await profileDetail(); break;
         case "skills": await showSkills(); break;
         case "targets": await showTargets(); break;
+        case "assistant": await showAssistantSettings(); break;
         case "edit": await editProfile(); break;
         case "create": await createProfile(); break;
         case "scaffold": await scaffoldFragment(); break;

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createEngineProfile,
+  engineProfileSummary,
   resolveGenerationSelection,
 } from "../src/application/engine-profile";
 import {
@@ -65,5 +66,21 @@ describe("generation engine profiles", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  test("summarizes the assistant without exposing engine details in the primary UX", () => {
+    expect(engineProfileSummary(undefined)).toBe("AI help: setup when needed");
+    expect(engineProfileSummary(createEngineProfile({
+      engine: "codex",
+      model: "gpt-5.4-mini",
+      posture: "balanced",
+      configuredAt: "2026-06-13T00:00:00.000Z",
+    }))).toBe("AI help: balanced · ready");
+    expect(engineProfileSummary(createEngineProfile({
+      engine: "opencode",
+      model: "opencode/big-pickle",
+      posture: "economical",
+      configuredAt: "2026-06-13T00:00:00.000Z",
+    }))).toBe("AI help: economical · review carefully");
   });
 });
