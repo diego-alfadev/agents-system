@@ -74,8 +74,14 @@ The first three iterations should produce a trustworthy end-to-end dogfood resul
 - [x] Browse shows installed/global skills.
 - [x] Profile workspace opens profile, fragments, and skill roots.
 - [x] Browse exposes apply/switch and export/review profile actions.
+- [x] Browse shows the configured AI-help posture without exposing engine internals by default.
+- [x] Browse provides guided AI-help setup and management.
 - [ ] Improve spacing/back navigation to match gentle-ai TUI quality.
 - [ ] Add first-class target/profile rebinding in Browse instead of relying on advanced CLI.
+- [ ] Redesign the default cockpit around user outcomes: organize, create, improve, switch, and review.
+- [ ] Add branded forge/loading motion without delaying actionable feedback.
+- [ ] Keep engine, adapter, resource-graph, and translation terminology behind progressive disclosure.
+- [ ] Make every destructive or costly operation preview its effect, active model posture, and rollback boundary.
 
 ## P3 — Skills
 
@@ -161,11 +167,11 @@ The first three iterations should produce a trustworthy end-to-end dogfood resul
 ## P8.5 — Generation engine policy
 
 - [ ] Keep scan, browse, inspect, validate, render, preview, import, and export usable without an installed agent.
-- [ ] Trigger engine onboarding only before the first generative operation.
-- [ ] Discover installed engines and available models through target adapters where supported.
+- [x] Trigger engine onboarding only before the first generative operation.
+- [x] Discover installed engines and available models through target adapters where supported.
 - [x] Save an explicit engine profile: agent, model, quality/cost posture, and risk level.
 - [x] Never run an auditable assessment with an unknown implicit model.
-- [ ] Show the active engine profile in the TUI before execution.
+- [x] Show the active engine profile in the TUI before execution.
 - [x] Treat economical/free models as lower-confidence proposal engines, not as automatic migration authorities.
 - [x] Require preview-only migration warnings for low-confidence engines.
 - [x] Preserve a custom mode for power users and future local/OpenAI-compatible providers.
