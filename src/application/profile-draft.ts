@@ -1,0 +1,447 @@
+import { existsSync } from "node:fs";
+import { lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
+import { parse as parseYAML, stringify as stringifyYAML } from "yaml";
+import { renderManagedMarkdown } from "../adapters/markdown-managed-block";
+import type { ArtifactDocument, ArtifactType, Privacy } from "../domain/artifact";
+import { buildResourceGraph } from "../domain/resource-graph";
+import type {
+  ProfileCapabilityRef,
+  ProfileCapabilityType,
+  ProfileManifestV1,
+} from "../domain/profile";
+import type { CapabilityCandidate, ScanSetupResult } from "./scan-setup";
+import {
+  writeAssimilatedProfileBundle,
+  type AssimilatedArtifact,
+  type AssimilatedProfileBundle,
+} from "../importers/profile-assimilator";
+
+interface LegacyProfile {
+  name: string;
+  description?: string;
+  include: string[];
+}
+
+interface AssessmentContext {
+  intent?: {
+    desiredState?: string;
+  };
+  scan: ScanSetupResult;
+}
+
+export interface CreateProfileDraftInput {
+  assessmentDir: string;
+  profileName: string;
+  draftName: string;
+  outDir: string;
+  runtimeHome: string;
+  packageRoot: string;
+  dryRun?: boolean;
+}
+
+export interface ProfileDraftResult {
+  manifestPath: string;
+  wroteFiles: boolean;
+  liveFilesChanged: false;
+  targets: string[];
+  previews: Array<{ target: string; path: string }>;
+  artifacts: Array<{ ref: string; type: ArtifactType; privacy: Privacy }>;
+  capabilities: Array<{ id: string; type: ProfileCapabilityType; targets: string[] }>;
+  unassignedCapabilities: Array<{ id: string; kind: CapabilityCandidate["kind"]; target: string }>;
+}
+
+export async function createProfileDraftFromAssessment(
+  input: CreateProfileDraftInput,
+): Promise<ProfileDraftResult> {
+  requireSafeName(input.profileName, "profileName");
+  requireSafeName(input.draftName, "draftName");
+  const context = await loadAssessmentContext(input.assessmentDir);
+  for (const capability of context.scan.capabilities) requireSafeTarget(capability.target);
+  const profile = await loadLegacyProfile(input.runtimeHome, input.packageRoot, input.profileName);
+  const stageDir = `${input.outDir}.tmp-${process.pid}-${crypto.randomUUID()}`;
+  const writeDir = input.dryRun ? input.outDir : stageDir;
+  const artifacts = await Promise.all(profile.include.map((ref) =>
+    promoteLegacyFragment(input.runtimeHome, input.packageRoot, writeDir, ref)
+  ));
+  const capabilitySelection = selectProfileCapabilities(profile.include, context.scan.capabilities);
+  const capabilities = promoteCapabilities(capabilitySelection.selected);
+  const targets = Array.from(new Set(capabilitySelection.selected.map((item) =>
+    requireSafeTarget(item.target)
+  ))).sort();
+  const unassignedCapabilities = capabilitySelection.unassigned.map(({ id, kind, target }) => ({
+    id,
+    kind,
+    target,
+  }));
+  const manifest: ProfileManifestV1 = {
+    schemaVersion: 1,
+    name: input.draftName,
+    description: context.intent?.desiredState ?? profile.description ?? `Draft promoted from ${profile.name}.`,
+    artifacts: artifacts.map((artifact) => ({
+      ref: artifact.ref,
+      exposure: "embed",
+    })),
+    ...(capabilities.length > 0 ? { capabilities } : {}),
+    ...(targets.length > 0
+      ? {
+          targets: Object.fromEntries(targets.map((target) => [
+            target,
+            { adapter: "markdown-managed-block" },
+          ])),
+        }
+      : {}),
+  };
+  const stagedManifestPath = join(writeDir, "gentlesmith.profile.yaml");
+  const manifestPath = join(input.outDir, "gentlesmith.profile.yaml");
+  const bundle: AssimilatedProfileBundle = {
+    manifest,
+    manifestPath: stagedManifestPath,
+    manifestContent: stringifyYAML(manifest, { lineWidth: 0 }),
+    artifacts,
+    skipped: [],
+    warnings: [],
+  };
+
+  const previews = targets.map((target) => ({
+    target,
+    path: join(input.outDir, "previews", `${target}.md`),
+  }));
+  if (!input.dryRun) {
+    if (existsSync(input.outDir)) throw new Error(`Refusing to overwrite existing draft directory: ${input.outDir}`);
+    await assertNoSymlinkedOutputAncestors(input.outDir);
+    await mkdir(dirname(input.outDir), { recursive: true });
+    try {
+      await writeAssimilatedProfileBundle(bundle);
+      const graph = await buildResourceGraph(manifest, { baseDir: writeDir });
+      const stagedPreviews = previews.map((preview) => ({
+        ...preview,
+        path: join(writeDir, "previews", `${preview.target}.md`),
+      }));
+      await writeTargetPreviews(stagedPreviews, graph);
+      await writeDraftReview(join(writeDir, "draft-review.json"), {
+        sourceProfile: profile.name,
+        desiredState: context.intent?.desiredState,
+        targets,
+        capabilities: capabilities.map(({ id, type, targets }) => ({ id, type, targets: targets ?? [] })),
+        unassignedCapabilities,
+        previews,
+        appliedChanges: false,
+      });
+      await rename(writeDir, input.outDir);
+    } catch (error) {
+      await rm(writeDir, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  return {
+    manifestPath,
+    wroteFiles: !input.dryRun,
+    liveFilesChanged: false,
+    targets,
+    previews,
+    artifacts: artifacts.map((artifact) => ({
+      ref: artifact.ref,
+      type: artifact.document.frontmatter.type,
+      privacy: artifact.document.frontmatter.privacy ?? "public",
+    })),
+    capabilities: capabilities.map((capability) => ({
+      id: capability.id,
+      type: capability.type,
+      targets: capability.targets ?? [],
+    })),
+    unassignedCapabilities,
+  };
+}
+
+async function writeTargetPreviews(
+  previews: Array<{ target: string; path: string }>,
+  graph: Awaited<ReturnType<typeof buildResourceGraph>>,
+): Promise<void> {
+  if (previews.length === 0) return;
+  const directory = dirname(previews[0].path);
+  if (existsSync(directory)) {
+    const directoryStat = await lstat(directory);
+    if (directoryStat.isSymbolicLink() || !directoryStat.isDirectory()) {
+      throw new Error(`Refusing unsafe preview directory: ${directory}`);
+    }
+  } else {
+    await mkdir(directory);
+  }
+
+  for (const preview of previews) {
+    const rendered = renderManagedMarkdown({ graph, targetName: preview.target });
+    const handle = await open(preview.path, "wx");
+    try {
+      await handle.writeFile(
+        `<!-- gentlesmith-preview target=${preview.target} -->\n${rendered.content}`,
+        "utf8",
+      );
+    } finally {
+      await handle.close();
+    }
+  }
+}
+
+async function writeDraftReview(path: string, review: Record<string, unknown>): Promise<void> {
+  const handle = await open(path, "wx");
+  try {
+    await handle.writeFile(`${JSON.stringify(review, null, 2)}\n`, "utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+async function loadAssessmentContext(assessmentDir: string): Promise<AssessmentContext> {
+  const path = join(assessmentDir, "assessment-context.json");
+  const parsed = JSON.parse(await readFile(path, "utf8")) as Partial<AssessmentContext>;
+  if (!parsed.scan || !Array.isArray(parsed.scan.capabilities)) {
+    throw new Error(`Invalid assessment context: ${path}`);
+  }
+  return parsed as AssessmentContext;
+}
+
+async function loadLegacyProfile(
+  runtimeHome: string,
+  packageRoot: string,
+  profileName: string,
+): Promise<LegacyProfile> {
+  const localPath = join(runtimeHome, "profiles", `${profileName}.yaml`);
+  const localRoot = join(runtimeHome, "profiles");
+  const packageProfilesRoot = join(packageRoot, "profiles");
+  const root = existsSync(localPath) ? localRoot : packageProfilesRoot;
+  const path = await resolveSafeFile(root, `${profileName}.yaml`, "legacy profile");
+  const parsed = parseYAML(await readFile(path, "utf8")) as Partial<LegacyProfile>;
+  if (!parsed || typeof parsed.name !== "string" || !Array.isArray(parsed.include)) {
+    throw new Error(`Invalid legacy profile: ${path}`);
+  }
+  if (!parsed.include.every((ref) => typeof ref === "string" && ref.trim())) {
+    throw new Error(`Invalid legacy profile include list: ${path}`);
+  }
+  for (const ref of parsed.include) requirePortableRelativeRef(ref);
+  return parsed as LegacyProfile;
+}
+
+async function promoteLegacyFragment(
+  runtimeHome: string,
+  packageRoot: string,
+  outDir: string,
+  sourceRef: string,
+): Promise<AssimilatedArtifact> {
+  requirePortableRelativeRef(sourceRef);
+  const localRoot = join(runtimeHome, "fragments-local");
+  const packageRootFragments = join(packageRoot, "fragments");
+  const localPath = join(localRoot, `${sourceRef}.md`);
+  const isLocal = existsSync(localPath);
+  const sourcePath = await resolveSafeFile(
+    isLocal ? localRoot : packageRootFragments,
+    `${sourceRef}.md`,
+    "legacy fragment",
+  );
+  const body = (await readFile(sourcePath, "utf8")).trim();
+  const type = artifactTypeFor(sourceRef);
+  const privacy = privacyFor(sourceRef, isLocal);
+  const ref = posix.join("artifacts", artifactFolder(type), `${artifactRelativeRef(type, sourceRef)}.md`);
+  const name = basename(sourceRef);
+  const document: ArtifactDocument = {
+    ref,
+    frontmatter: {
+      name,
+      type,
+      description: `Promoted from legacy fragment ${sourceRef}.`,
+      privacy,
+    },
+    body,
+    warnings: [],
+  };
+  const content = [
+    "---",
+    stringifyYAML(document.frontmatter, { lineWidth: 0 }).trim(),
+    "---",
+    "",
+    body,
+    "",
+  ].join("\n");
+
+  return {
+    ref,
+    path: join(outDir, ...ref.split("/")),
+    document,
+    content,
+  };
+}
+
+function promoteCapabilities(candidates: CapabilityCandidate[]): ProfileCapabilityRef[] {
+  const grouped = new Map<string, ProfileCapabilityRef>();
+  const typesById = new Map<string, ProfileCapabilityType>();
+  for (const candidate of candidates) {
+    const type = capabilityTypeFor(candidate.kind);
+    const previousType = typesById.get(candidate.id);
+    if (previousType && previousType !== type) {
+      throw new Error(
+        `Capability ${candidate.id} has conflicting detected types: ${previousType} and ${type}.`,
+      );
+    }
+    typesById.set(candidate.id, type);
+    const key = candidate.id;
+    const current = grouped.get(key);
+    if (current) {
+      current.targets = Array.from(new Set([...(current.targets ?? []), candidate.target])).sort();
+      const sources = current.overrides?.sources as Record<string, string>;
+      sources[candidate.target] = candidate.sourcePath;
+      continue;
+    }
+    grouped.set(key, {
+      id: candidate.id,
+      type,
+      description: `Detected ${candidate.kind} capability from the local ${candidate.target} setup.`,
+      privacy: "local",
+      targets: [candidate.target],
+      overrides: {
+        sources: {
+          [candidate.target]: candidate.sourcePath,
+        },
+      },
+    });
+  }
+  return Array.from(grouped.values()).sort((left, right) =>
+    `${left.id}:${left.type}`.localeCompare(`${right.id}:${right.type}`)
+  );
+}
+
+function selectProfileCapabilities(
+  include: string[],
+  candidates: CapabilityCandidate[],
+): { selected: CapabilityCandidate[]; unassigned: CapabilityCandidate[] } {
+  const integrationNames = include
+    .filter((ref) => ref.startsWith("integrations/"))
+    .map((ref) => basename(ref).toLowerCase());
+  const selected: CapabilityCandidate[] = [];
+  const unassigned: CapabilityCandidate[] = [];
+
+  for (const candidate of candidates) {
+    const id = candidate.id.toLowerCase();
+    const matchesIntegration = integrationNames.some((name) =>
+      id === name || id.startsWith(`${name}-`) || id.includes(`@${name}`)
+    );
+    (matchesIntegration ? selected : unassigned).push(candidate);
+  }
+  return { selected, unassigned };
+}
+
+function capabilityTypeFor(kind: CapabilityCandidate["kind"]): ProfileCapabilityType {
+  if (kind === "mcp") return "mcp";
+  if (kind === "hook") return "hook";
+  return "tool";
+}
+
+function artifactTypeFor(ref: string): ArtifactType {
+  if (ref.startsWith("rules/")) return "rule";
+  if (ref.startsWith("workflows/")) return "workflow";
+  if (ref.startsWith("integrations/")) return "capability-ref";
+  if (ref.startsWith("prompts/")) return "prompt";
+  if (ref.startsWith("skills/")) return "skill-ref";
+  return "context";
+}
+
+function privacyFor(ref: string, isLocal: boolean): Privacy {
+  if (isLocal) return "private";
+  if (ref === "env/secrets" || ref.startsWith("local/")) return "local";
+  if (ref.startsWith("env/")) return "private";
+  return "public";
+}
+
+function artifactFolder(type: ArtifactType): string {
+  switch (type) {
+    case "rule":
+      return "rules";
+    case "workflow":
+      return "workflows";
+    case "prompt":
+      return "prompts";
+    case "context":
+      return "context";
+    case "skill-ref":
+      return "skills";
+    case "capability-ref":
+      return "capabilities";
+  }
+}
+
+function artifactRelativeRef(type: ArtifactType, sourceRef: string): string {
+  const prefixByType: Partial<Record<ArtifactType, string>> = {
+    rule: "rules/",
+    workflow: "workflows/",
+    prompt: "prompts/",
+    "skill-ref": "skills/",
+    "capability-ref": "integrations/",
+  };
+  const prefix = prefixByType[type];
+  return prefix && sourceRef.startsWith(prefix) ? sourceRef.slice(prefix.length) : sourceRef;
+}
+
+function requireSafeName(value: string, label: string): string {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(value)) {
+    throw new Error(`${label} must be a portable name without path separators.`);
+  }
+  return value;
+}
+
+function requireSafeTarget(value: string): string {
+  return requireSafeName(value, "detected target");
+}
+
+function requirePortableRelativeRef(value: string): string {
+  if (
+    !value.trim() ||
+    isAbsolute(value) ||
+    posix.isAbsolute(value) ||
+    win32.isAbsolute(value) ||
+    value.split(/[\\/]+/).includes("..")
+  ) {
+    throw new Error(`Fragment ref must be a portable relative path: ${value}`);
+  }
+  return value;
+}
+
+async function resolveSafeFile(root: string, ref: string, label: string): Promise<string> {
+  const rootPath = resolve(root);
+  const candidate = resolve(rootPath, ref);
+  assertInside(rootPath, candidate, label);
+  const resolved = await realpath(candidate);
+  assertInside(await realpath(rootPath), resolved, label);
+  return resolved;
+}
+
+function assertInside(root: string, candidate: string, label: string): void {
+  const relation = relative(root, candidate);
+  if (relation === ".." || relation.split(/[\\/]+/)[0] === ".." || isAbsolute(relation)) {
+    throw new Error(`${label} must remain inside ${root}.`);
+  }
+}
+
+async function assertNoSymlinkedOutputAncestors(path: string): Promise<void> {
+  let current = resolve(path);
+  while (true) {
+    try {
+      const currentStat = await lstat(current);
+      if (currentStat.isSymbolicLink() && !isTrustedSystemAlias(current)) {
+        throw new Error(`Refusing symlinked output ancestor: ${current}`);
+      }
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+    }
+    const parent = dirname(current);
+    if (parent === current) return;
+    current = parent;
+  }
+}
+
+function isTrustedSystemAlias(path: string): boolean {
+  return process.platform === "darwin" && (path === "/var" || path === "/tmp");
+}
+
+function isNotFound(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && (error as { code?: string }).code === "ENOENT");
+}

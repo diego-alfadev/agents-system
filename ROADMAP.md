@@ -16,7 +16,7 @@ Strategic rule: first model capabilities as first-class profile resources, then 
 
 ## Current progress — 2026-06-13
 
-**Estimated completion toward a useful public beta: 72%.**
+**Estimated completion toward a useful public beta: 76%.**
 
 This percentage measures the product loop, not the number of checked boxes:
 
@@ -28,7 +28,7 @@ discover → understand → compose → validate → preview → apply → maint
 |---|---:|---:|
 | Profile model, resource graph, privacy, export | 90% | 1 |
 | Scan and deterministic harness discovery | 82% | 1–2 |
-| Agent-assisted assessment and generation bridge | 68% | 2 |
+| Agent-assisted assessment and generation bridge | 78% | 1–2 |
 | Safe target adapters and capability writes | 48% | 2–3 |
 | Unified TUI and first-run experience | 42% | 2–3 |
 | Beta lifecycle, upgrade path, and real-user validation | 35% | 2+ |
@@ -37,7 +37,7 @@ discover → understand → compose → validate → preview → apply → maint
 
 1. **Engine profiles** — deferred onboarding, explicit agent/model selection, quality/cost posture, risk warnings, and auditable run metadata.
 2. **Assessment v2** — structured proposal schema, observable execution trace, deterministic fact validation, and human-vs-agent comparison.
-3. **Jarvis dogfood migration** — generate a reviewable Profile v1 draft and preview one target at a time without mutating the live harness.
+3. **Jarvis dogfood migration** — review the generated Profile v1 draft, resolve capability ownership, and validate one target at a time without mutating the live harness.
 4. **Native capability preservation** — portable semantic resources plus target-native opaque extensions and degradation warnings.
 5. **Unified TUI path** — make the default `gentlesmith` command cover scan, assess, forge, inspect, preview, and engine configuration.
 
@@ -160,7 +160,7 @@ The first three iterations should produce a trustworthy end-to-end dogfood resul
 - [x] Start normalizing observable engine events with privacy-safe OpenCode steps/tool names plus model, duration, tokens, and errors.
 - [ ] Extend structured activity capture to Codex, Claude Code, and Gemini CLI adapters.
 - [x] Start validating model claims against deterministic ownership and migration-safety evidence.
-- [ ] Generate a reviewable profile draft with detected capabilities wired into Profile v1, unresolved gaps, and private/local assumptions.
+- [x] Generate an atomic, reviewable Profile v1 draft with selected detected capabilities, unresolved capability gaps, private/local assumptions, and isolated previews per target.
 - [ ] Keep scan output safe by default: never persist secret values, only references such as `${env:KEY}`.
 - [x] Add a short success path: `scan` → `import jarvis`.
 - [ ] Add a full short success path: `scan/import` → `status` → `v1 inspect` → preview apply.

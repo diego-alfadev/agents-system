@@ -735,6 +735,8 @@ Recommended flow:
   gentlesmith coach cleanup                   plan a safe harness cleanup
   gentlesmith coach cleanup --engine codex    ask an installed agent for a proposal
   gentlesmith coach assess                    interview + isolated harness assessment
+  gentlesmith coach draft --from <assessment> --profile <name> --name <draft> --out <dir>
+                                                create isolated profile + target previews
   gentlesmith engine configure                choose the agent/model used by assisted operations
   gentlesmith import jarvis                   draft a neutral modular profile
   gentlesmith export --profile <draft>        review/share the profile package
@@ -750,6 +752,7 @@ Primary:
   gentlesmith coach cleanup      plan source/capability cleanup from scan
   gentlesmith coach cleanup --engines         list supported local engines
   gentlesmith coach assess       compare user intent against detected harness state
+  gentlesmith coach draft        turn an assessment and existing profile into a reviewable draft
   gentlesmith engine status      show the configured assistant engine/model
   gentlesmith import [name]      create a draft from the safest scanned source
   gentlesmith browse             guided cockpit for forge/review/export/apply

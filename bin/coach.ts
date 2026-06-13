@@ -34,9 +34,10 @@ import {
   resolveGenerationSelection,
   type GenerationSelection,
 } from "../src/application/engine-profile";
+import { createProfileDraftFromAssessment } from "../src/application/profile-draft";
 import { loadEngineProfile } from "../src/adapters/file-engine-profile-store";
 import { configureEngineProfile } from "./engine";
-import { resolveRuntimePaths, resolveUserPath } from "./runtime";
+import { PACKAGE_ROOT, resolveRuntimePaths, resolveUserPath } from "./runtime";
 
 export async function runCoach(args = process.argv.slice(3)): Promise<void> {
   const subcommand = args[0]?.startsWith("-") ? undefined : args[0];
@@ -91,8 +92,14 @@ export async function runCoach(args = process.argv.slice(3)): Promise<void> {
     await runAssessmentCommand(args);
     return;
   }
+  if (subcommand === "draft") {
+    await runDraftCommand(args);
+    return;
+  }
 
-  throw new Error(`Unknown coach command: ${subcommand}. Try \`gentlesmith coach cleanup\` or \`gentlesmith coach assess\`.`);
+  throw new Error(
+    `Unknown coach command: ${subcommand}. Try \`gentlesmith coach cleanup\`, \`gentlesmith coach assess\`, or \`gentlesmith coach draft\`.`,
+  );
 }
 
 function readFlag(args: string[], flag: string): string | undefined {
@@ -105,6 +112,44 @@ function readFlag(args: string[], flag: string): string | undefined {
 function readRepeatedFlag(args: string[], flag: string): string[] {
   return args.flatMap((arg, index) => arg === flag ? [args[index + 1]] : [])
     .filter((value): value is string => Boolean(value && !value.startsWith("-")));
+}
+
+async function runDraftCommand(args: string[]): Promise<void> {
+  const assessmentDir = requiredFlag(args, "--from");
+  const profileName = requiredFlag(args, "--profile");
+  const draftName = readFlag(args, "--name") ?? profileName;
+  const outDir = requiredFlag(args, "--out");
+  const paths = resolveRuntimePaths();
+  const result = await createProfileDraftFromAssessment({
+    assessmentDir: resolve(resolveUserPath(assessmentDir)),
+    profileName,
+    draftName,
+    outDir: resolve(resolveUserPath(outDir)),
+    runtimeHome: paths.runtimeHome,
+    packageRoot: PACKAGE_ROOT,
+    dryRun: args.includes("--dry-run"),
+  });
+
+  console.log(result.wroteFiles ? `${titleCase(draftName)} draft ready for review.` : `${titleCase(draftName)} draft preview.`);
+  console.log(`Manifest: ${result.manifestPath}`);
+  console.log(`Artifacts: ${result.artifacts.length}`);
+  console.log(`Profile capabilities: ${result.capabilities.length}`);
+  console.log(`Detected capabilities awaiting review: ${result.unassignedCapabilities.length}`);
+  if (result.previews.length > 0) {
+    console.log("Target previews:");
+    for (const preview of result.previews) console.log(`  ${preview.target}: ${preview.path}`);
+  }
+  console.log("No live agent files were changed.");
+}
+
+function requiredFlag(args: string[], flag: string): string {
+  const value = readFlag(args, flag);
+  if (!value) throw new Error(`Missing required flag: ${flag}`);
+  return value;
+}
+
+function titleCase(value: string): string {
+  return value.length > 0 ? `${value[0].toUpperCase()}${value.slice(1)}` : value;
 }
 
 async function runAssessmentCommand(args: string[]): Promise<void> {
