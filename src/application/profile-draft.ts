@@ -53,6 +53,7 @@ export interface ProfileDraftResult {
   liveFilesChanged: false;
   targets: string[];
   previews: Array<{ target: string; path: string }>;
+  migrationPreviews: Array<{ target: string; path: string; sourcePath: string }>;
   artifacts: Array<{ ref: string; type: ArtifactType; privacy: Privacy }>;
   capabilities: Array<{ id: string; type: ProfileCapabilityType; targets: string[] }>;
   unassignedCapabilities: Array<{ id: string; kind: CapabilityCandidate["kind"]; target: string }>;
@@ -141,6 +142,11 @@ export async function createProfileDraftFromAssessment(
     target,
     path: join(input.outDir, "previews", `${target}.md`),
   }));
+  const migrationPreviews = await buildMigrationPreviewPlans(
+    personaReview,
+    context.scan.homeDir,
+    input.outDir,
+  );
   if (!input.dryRun) {
     if (existsSync(input.outDir)) throw new Error(`Refusing to overwrite existing draft directory: ${input.outDir}`);
     await assertNoSymlinkedOutputAncestors(input.outDir);
@@ -153,6 +159,14 @@ export async function createProfileDraftFromAssessment(
         path: join(writeDir, "previews", `${preview.target}.md`),
       }));
       await writeTargetPreviews(stagedPreviews, graph);
+      await writeOwnershipMigrationPreviews({
+        previews: migrationPreviews.map((preview) => ({
+          ...preview,
+          path: join(writeDir, "migration-previews", `${preview.target}.md`),
+        })),
+        graph,
+        homeDir: context.scan.homeDir,
+      });
       await writeDraftReview(join(writeDir, "draft-review.json"), {
         sourceProfile: profile.name,
         desiredState: context.intent?.desiredState,
@@ -163,6 +177,7 @@ export async function createProfileDraftFromAssessment(
         personaReview,
         migrationReadiness,
         previews,
+        migrationPreviews,
         appliedChanges: false,
       });
       await rename(writeDir, input.outDir);
@@ -178,6 +193,7 @@ export async function createProfileDraftFromAssessment(
     liveFilesChanged: false,
     targets,
     previews,
+    migrationPreviews,
     artifacts: artifacts.map((artifact) => ({
       ref: artifact.ref,
       type: artifact.document.frontmatter.type,
@@ -193,6 +209,63 @@ export async function createProfileDraftFromAssessment(
     personaReview,
     migrationReadiness,
   };
+}
+
+async function buildMigrationPreviewPlans(
+  personaReview: PersonaReviewItem[],
+  homeDir: string,
+  outDir: string,
+): Promise<Array<{ target: string; path: string; sourcePath: string }>> {
+  const plans: Array<{ target: string; path: string; sourcePath: string }> = [];
+  for (const item of personaReview) {
+    const sourcePath = await resolveSafeLiveInstructionPath(homeDir, item.path);
+    const current = await readFile(sourcePath, "utf8");
+    const hasOwnedPersonaBlock =
+      /<!-- gentle-ai:persona -->[\s\S]*?<!-- \/gentle-ai:persona -->/.test(current);
+    if (item.status !== "aligned" && !hasOwnedPersonaBlock) continue;
+    plans.push({
+      target: item.target,
+      path: join(outDir, "migration-previews", `${item.target}.md`),
+      sourcePath: item.path,
+    });
+  }
+  return plans;
+}
+
+async function writeOwnershipMigrationPreviews(input: {
+  previews: Array<{ target: string; path: string; sourcePath: string }>;
+  graph: Awaited<ReturnType<typeof buildResourceGraph>>;
+  homeDir: string;
+}): Promise<void> {
+  if (input.previews.length === 0) return;
+  await mkdir(dirname(input.previews[0].path));
+
+  for (const preview of input.previews) {
+    const sourcePath = await resolveSafeLiveInstructionPath(input.homeDir, preview.sourcePath);
+    const current = await readFile(sourcePath, "utf8");
+    const rendered = renderManagedMarkdown({ graph: input.graph, targetName: preview.target }).content.trim();
+    const ownedBlock = [
+      "<!-- gentle-ai-overlay:gentlesmith -->",
+      rendered,
+      "<!-- /gentle-ai-overlay:gentlesmith -->",
+    ].join("\n");
+    const preserved = current
+      .replace(/<!-- gentle-ai-overlay:gentlesmith -->[\s\S]*?<!-- \/gentle-ai-overlay:gentlesmith -->/g, "")
+      .replace(/<!-- gentle-ai:persona -->[\s\S]*?<!-- \/gentle-ai:persona -->/g, "")
+      .trim();
+    const content = [
+      `<!-- gentlesmith-migration-preview target=${preview.target} -->`,
+      ownedBlock,
+      ...(preserved ? ["", preserved] : []),
+      "",
+    ].join("\n");
+    const handle = await open(preview.path, "wx");
+    try {
+      await handle.writeFile(content, "utf8");
+    } finally {
+      await handle.close();
+    }
+  }
 }
 
 async function writeTargetPreviews(
@@ -534,6 +607,16 @@ async function resolveSafeFile(root: string, ref: string, label: string): Promis
   assertInside(rootPath, candidate, label);
   const resolved = await realpath(candidate);
   assertInside(await realpath(rootPath), resolved, label);
+  return resolved;
+}
+
+async function resolveSafeLiveInstructionPath(homeDir: string, path: string): Promise<string> {
+  const lexicalHome = resolve(homeDir);
+  const candidate = resolve(path);
+  assertInside(lexicalHome, candidate, "live instruction path");
+  const home = await realpath(lexicalHome);
+  const resolved = await realpath(candidate);
+  assertInside(home, resolved, "live instruction path");
   return resolved;
 }
 

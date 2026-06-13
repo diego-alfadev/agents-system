@@ -42,6 +42,30 @@ describe("assessment profile drafts", () => {
         join(packageRoot, "fragments", "integrations", "engram.md"),
         "# Engram\n\nUse persistent memory when available.\n",
       );
+      await mkdir(join(root, ".codex"), { recursive: true });
+      await mkdir(join(root, ".claude"), { recursive: true });
+      await Bun.write(join(root, ".codex", "AGENTS.md"), [
+        "Senior Architect, 15+ years experience, GDE & MVP.",
+        "",
+        "<!-- gentle-ai:engram-protocol -->",
+        "Keep persistent memory.",
+        "<!-- /gentle-ai:engram-protocol -->",
+        "",
+      ].join("\n"));
+      await Bun.write(join(root, ".claude", "CLAUDE.md"), [
+        "<!-- gentle-ai-overlay:gentlesmith -->",
+        "Old Jarvis overlay.",
+        "<!-- /gentle-ai-overlay:gentlesmith -->",
+        "",
+        "<!-- gentle-ai:sdd-orchestrator -->",
+        "Keep SDD orchestration.",
+        "<!-- /gentle-ai:sdd-orchestrator -->",
+        "",
+        "<!-- gentle-ai:persona -->",
+        "Senior Architect, 15+ years experience, GDE & MVP.",
+        "<!-- /gentle-ai:persona -->",
+        "",
+      ].join("\n"));
       await Bun.write(join(assessmentDir, "assessment-context.json"), JSON.stringify({
         intent: {
           believedCurrentState: "A copied setup",
@@ -184,6 +208,14 @@ describe("assessment profile drafts", () => {
           reason: "A different persona is live; prepending Jarvis would create a conflict.",
         },
       ]);
+      expect(result.migrationPreviews.map((preview) => preview.target)).toEqual(["claude"]);
+      await expect(readFile(join(outDir, "migration-previews", "codex.md"), "utf8")).rejects.toThrow();
+      const claudeMigration = await readFile(join(outDir, "migration-previews", "claude.md"), "utf8");
+      expect(claudeMigration).toContain("Be precise and challenge weak assumptions.");
+      expect(claudeMigration).toContain("Keep SDD orchestration.");
+      expect(claudeMigration).not.toContain("gentle-ai:persona");
+      expect(claudeMigration).not.toContain("Senior Architect, 15+ years experience, GDE & MVP.");
+      expect(claudeMigration).not.toContain("Old Jarvis overlay.");
 
       const manifestPath = join(outDir, "gentlesmith.profile.yaml");
       const manifest = await loadProfileManifest(manifestPath);

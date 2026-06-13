@@ -149,6 +149,9 @@ async function runDraftCommand(args: string[]): Promise<void> {
     console.log("Target previews:");
     for (const preview of result.previews) console.log(`  ${preview.target}: ${preview.path}`);
   }
+  if (result.migrationPreviews.length > 0) {
+    console.log(`Ownership-safe migration previews: ${result.migrationPreviews.length}`);
+  }
   console.log("No live agent files were changed.");
 }
 
