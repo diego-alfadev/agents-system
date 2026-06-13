@@ -18,6 +18,28 @@ export interface HarnessAssessmentResult {
   environmentEvidence?: AssessmentEnvironmentEvidence;
   prompt: string;
   proposal: AgentProposal;
+  structured: StructuredHarnessAssessment;
+  validationWarnings: string[];
+}
+
+export interface StructuredHarnessAssessment {
+  executiveAssessment: string;
+  facts: {
+    confirmedCurrentState: string;
+  };
+  inferences: {
+    differencesFromUserUnderstanding: string;
+    conflictsAndDuplication: string;
+    desiredStateGaps: string;
+  };
+  actions: {
+    proposedSourceOfTruth: string;
+    proposedModularChanges: string;
+    capabilitiesAndTargetExceptions: string;
+    safeMigrationSequence: string;
+  };
+  unknowns: string;
+  optionalProfileSuggestions?: string;
 }
 
 export class IncompleteAssessmentProposalError extends Error {
@@ -36,6 +58,7 @@ export interface AssessmentBundle {
     context: string;
     prompt: string;
     proposal: string;
+    structured: string;
     run: string;
   };
 }
@@ -68,7 +91,20 @@ export async function runHarnessAssessment(
   if (missingSections.length > 0) {
     throw new IncompleteAssessmentProposalError(proposal, missingSections);
   }
-  return { intent, scan, environmentEvidence, prompt, proposal };
+  const structured = parseStructuredAssessment(
+    proposal.content,
+    intent.includeProfileSuggestions,
+  );
+  const validationWarnings = validateStructuredAssessment(structured, environmentEvidence);
+  return {
+    intent,
+    scan,
+    environmentEvidence,
+    prompt,
+    proposal,
+    structured,
+    validationWarnings,
+  };
 }
 
 export function missingAssessmentSections(
@@ -88,9 +124,81 @@ export function missingAssessmentSections(
     "Missing evidence and questions",
     ...(includeProfileSuggestions ? ["Optional profile suggestions"] : []),
   ];
-  return required.filter((section) =>
-    !new RegExp(`^##\\s+${escapeRegExp(section)}\\s*$`, "mi").test(content)
+  return required.filter((section) => {
+    const heading = new RegExp(`^##\\s+${escapeRegExp(section)}\\s*$`, "mi");
+    return !heading.test(content) || !extractAssessmentSection(content, section);
+  });
+}
+
+export function parseStructuredAssessment(
+  content: string,
+  includeProfileSuggestions: boolean,
+): StructuredHarnessAssessment {
+  const missing = missingAssessmentSections(content, includeProfileSuggestions);
+  if (missing.length > 0) {
+    throw new Error(`Cannot structure incomplete assessment; missing sections: ${missing.join(", ")}`);
+  }
+  const section = (name: string) => extractAssessmentSection(content, name);
+  return {
+    executiveAssessment: section("Executive assessment"),
+    facts: {
+      confirmedCurrentState: section("Confirmed current state"),
+    },
+    inferences: {
+      differencesFromUserUnderstanding: section("Differences from the user's understanding"),
+      conflictsAndDuplication: section("Conflicts and duplication"),
+      desiredStateGaps: section("Desired-state gaps"),
+    },
+    actions: {
+      proposedSourceOfTruth: section("Proposed source of truth"),
+      proposedModularChanges: section("Proposed modular changes"),
+      capabilitiesAndTargetExceptions: section("Capabilities and target-specific exceptions"),
+      safeMigrationSequence: section("Safe migration sequence"),
+    },
+    unknowns: section("Missing evidence and questions"),
+    optionalProfileSuggestions: includeProfileSuggestions
+      ? section("Optional profile suggestions")
+      : undefined,
+  };
+}
+
+export function validateStructuredAssessment(
+  assessment: StructuredHarnessAssessment,
+  evidence?: AssessmentEnvironmentEvidence,
+): string[] {
+  const warnings: string[] = [];
+  const confirmed = assessment.facts.confirmedCurrentState;
+  const liveOwners = new Set(
+    evidence?.instructionOwnership
+      .filter((entry) => entry.evidenceClass === "live-instruction")
+      .flatMap((entry) => entry.personaOwners) ?? [],
   );
+  if (/\bjarvis\b/i.test(confirmed) && !liveOwners.has("gentlesmith-jarvis")) {
+    warnings.push(
+      "Confirmed state claims Jarvis is live, but no live instruction evidence has the Gentlesmith Jarvis owner.",
+    );
+  }
+  if (
+    /\b(gentleman|senior architect)\b/i.test(confirmed) &&
+    !liveOwners.has("gentle-ai-gentleman")
+  ) {
+    warnings.push(
+      "Confirmed state claims the Gentleman persona is live, but no live instruction evidence has that owner.",
+    );
+  }
+
+  const actions = Object.values(assessment.actions).join("\n");
+  if (/(?:sync|apply)[^\n`]*--apply|--apply[^\n`]*(?:sync|apply)/i.test(actions)) {
+    warnings.push(
+      "Migration proposes an apply command. Keep the assessment preview-only until conflicts are resolved per target.",
+    );
+  }
+  if (/\.last-rendered/i.test(confirmed) && /\b(live|active|applied)\b/i.test(confirmed)) {
+    warnings.push(
+      "Confirmed state treats rendered-preview evidence as live. Rendered output does not prove target application.",
+    );
+  }
+  return warnings;
 }
 
 export function buildHarnessAssessmentPrompt(
@@ -157,6 +265,12 @@ export function buildHarnessAssessmentPrompt(
     "## Missing evidence and questions",
     ...(intent.includeProfileSuggestions ? ["## Optional profile suggestions"] : []),
     "",
+    "Evidence discipline:",
+    "- Put only directly supported observations under Confirmed current state and cite the supplied path or evidence field.",
+    "- Put interpretations under differences, conflicts, or gaps; state uncertainty when evidence is incomplete.",
+    "- Put changes only under the proposed/action sections. A proposal is not a confirmed fact.",
+    "- Put unsupported or version-sensitive claims under Missing evidence and questions.",
+    "",
     "For every proposed change, state: evidence, reason, expected value, portability, and risk.",
     "Migration must remain preview-first and one target at a time. Never recommend applying all targets before ownership conflicts are resolved.",
     "Do not apply anything. This assessment will be compared with a separate human assessment.",
@@ -177,6 +291,7 @@ export async function writeAssessmentBundle(
     context: join(outDir, "assessment-context.json"),
     prompt: join(outDir, "agent-prompt.md"),
     proposal: join(outDir, "agent-proposal.md"),
+    structured: join(outDir, "assessment.json"),
     run: join(outDir, "run-metadata.json"),
   };
 
@@ -187,6 +302,10 @@ export async function writeAssessmentBundle(
   }, null, 2) + "\n", "utf8");
   await writeFile(files.prompt, result.prompt + "\n", "utf8");
   await writeFile(files.proposal, result.proposal.content + "\n", "utf8");
+  await writeFile(files.structured, JSON.stringify({
+    ...result.structured,
+    validationWarnings: result.validationWarnings,
+  }, null, 2) + "\n", "utf8");
   await writeFile(files.run, JSON.stringify({
     engine: result.proposal.engine,
     metrics: result.proposal.metrics,
@@ -208,6 +327,7 @@ export async function writeFailedAssessmentBundle(
     context: join(outDir, "assessment-context.json"),
     prompt: join(outDir, "agent-prompt.md"),
     proposal: join(outDir, "agent-proposal.md"),
+    structured: join(outDir, "assessment.json"),
     run: join(outDir, "run-metadata.json"),
   };
   await writeFile(files.context, JSON.stringify({
@@ -234,6 +354,10 @@ export async function writeFailedAssessmentBundle(
         "No live harness changes were applied.",
       ];
   await writeFile(files.proposal, proposalContent.join("\n") + "\n", "utf8");
+  await writeFile(files.structured, JSON.stringify({
+    status: "failed",
+    error: input.error,
+  }, null, 2) + "\n", "utf8");
   await writeFile(files.run, JSON.stringify({
     engine: input.engine,
     model: input.model,
@@ -258,4 +382,14 @@ function validateAssessmentIntent(intent: AssessmentIntent): void {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function extractAssessmentSection(content: string, section: string): string {
+  const heading = new RegExp(`^##\\s+${escapeRegExp(section)}\\s*$`, "mi");
+  const match = heading.exec(content);
+  if (!match) return "";
+  const start = match.index + match[0].length;
+  const remainder = content.slice(start);
+  const nextHeading = /^##\s+/m.exec(remainder);
+  return remainder.slice(0, nextHeading?.index ?? remainder.length).trim();
 }

@@ -152,10 +152,14 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
   const bundle = await writeAssessmentBundle(outDir, result);
 
   console.log(`✓ Assessment proposal completed · ${formatGenerationMetrics(result.proposal.metrics)}`);
+  if (result.validationWarnings.length > 0) {
+    console.log(`  ${result.validationWarnings.length} deterministic validation warning(s) require review.`);
+  }
   console.log(`  Bundle: ${bundle.directory}`);
   console.log("  Existing harness files were not changed.");
   console.log("\nReview:");
   console.log(`  ${bundle.files.proposal}`);
+  console.log(`  ${bundle.files.structured}`);
   console.log(`  ${bundle.files.context}`);
 }
 

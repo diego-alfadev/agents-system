@@ -5,13 +5,16 @@ import { join } from "node:path";
 import {
   buildHarnessAssessmentPrompt,
   missingAssessmentSections,
+  parseStructuredAssessment,
   runHarnessAssessment,
+  validateStructuredAssessment,
   writeAssessmentBundle,
   writeFailedAssessmentBundle,
   type AssessmentIntent,
 } from "../src/application/harness-assessment";
 import type { GenerationEngine } from "../src/application/generation-engine";
 import type { ScanSetupResult } from "../src/application/scan-setup";
+import type { AssessmentEnvironmentEvidence } from "../src/application/assessment-evidence";
 
 const scan: ScanSetupResult = {
   cwd: "/workspace",
@@ -111,6 +114,53 @@ describe("harness assessment", () => {
     expect(missingAssessmentSections("## Executive assessment", false)).toContain(
       "Confirmed current state",
     );
+    expect(missingAssessmentSections([
+      "## Executive assessment",
+      "",
+      "## Confirmed current state",
+      "Confirmed.",
+    ].join("\n"), false)).toContain("Executive assessment");
+  });
+
+  test("parses the review into stable fact, inference, action, and unknown sections", () => {
+    const parsed = parseStructuredAssessment(completeProposal, false);
+
+    expect(parsed.executiveAssessment).toBe("Keep the source intact.");
+    expect(parsed.facts.confirmedCurrentState).toBe("Confirmed.");
+    expect(parsed.inferences.conflictsAndDuplication).toBe("None.");
+    expect(parsed.actions.safeMigrationSequence).toBe("Review first.");
+    expect(parsed.unknowns).toBe("None.");
+    expect(parsed.optionalProfileSuggestions).toBeUndefined();
+  });
+
+  test("flags persona claims unsupported by live evidence and premature apply commands", () => {
+    const structured = parseStructuredAssessment(
+      completeProposal
+        .replace("Confirmed.", "Jarvis is active in every live agent.")
+        .replace("Review first.", "Run `gentlesmith sync --apply` everywhere."),
+      false,
+    );
+    const evidence = {
+      instructionOwnership: [{
+        path: "/home/user/.codex/AGENTS.md",
+        evidenceClass: "live-instruction",
+        size: 10,
+        sha256: "hash",
+        fileIdentity: "1:1",
+        markers: [],
+        fingerprints: ["gentleman-senior-architect"],
+        personaOwners: ["gentle-ai-gentleman"],
+        hasPersonaConflict: false,
+      }],
+      gentlesmith: { profiles: [], targets: [], renderedOutputs: [] },
+      gentleAi: { installedAgents: [], backups: [] },
+      warnings: [],
+    } as AssessmentEnvironmentEvidence;
+
+    expect(validateStructuredAssessment(structured, evidence)).toEqual([
+      "Confirmed state claims Jarvis is live, but no live instruction evidence has the Gentlesmith Jarvis owner.",
+      "Migration proposes an apply command. Keep the assessment preview-only until conflicts are resolved per target.",
+    ]);
   });
 
   test("writes the entire review into a new isolated bundle", async () => {
@@ -128,6 +178,10 @@ describe("harness assessment", () => {
       const bundle = await writeAssessmentBundle(outDir, result);
 
       expect(await readFile(bundle.files.proposal, "utf8")).toContain("Keep the source intact.");
+      expect(JSON.parse(await readFile(bundle.files.structured, "utf8"))).toMatchObject({
+        facts: { confirmedCurrentState: "Confirmed." },
+        actions: { safeMigrationSequence: "Review first." },
+      });
       expect(JSON.parse(await readFile(bundle.files.context, "utf8")).intent).toEqual(intent);
       expect(JSON.parse(await readFile(bundle.files.run, "utf8"))).toMatchObject({
         engine: "codex",
@@ -156,6 +210,10 @@ describe("harness assessment", () => {
 
       expect(await readFile(bundle.files.prompt, "utf8")).toContain(intent.desiredState);
       expect(await readFile(bundle.files.proposal, "utf8")).toContain("usage limit reached");
+      expect(JSON.parse(await readFile(bundle.files.structured, "utf8"))).toMatchObject({
+        status: "failed",
+        error: "usage limit reached",
+      });
       expect(JSON.parse(await readFile(bundle.files.run, "utf8"))).toMatchObject({
         status: "failed",
         appliedChanges: false,
