@@ -737,6 +737,9 @@ Recommended flow:
   gentlesmith coach assess                    interview + isolated harness assessment
   gentlesmith coach draft --from <assessment> --profile <name> --name <draft> --out <dir>
                                                 create isolated profile + target previews
+  gentlesmith coach migrate --from <draft> --target <name>
+                                                preview one ownership-safe migration
+  gentlesmith coach rollback --transaction <id> preview restoration from a migration backup
   gentlesmith engine configure                choose the agent/model used by assisted operations
   gentlesmith import jarvis                   draft a neutral modular profile
   gentlesmith export --profile <draft>        review/share the profile package
@@ -753,6 +756,8 @@ Primary:
   gentlesmith coach cleanup --engines         list supported local engines
   gentlesmith coach assess       compare user intent against detected harness state
   gentlesmith coach draft        turn an assessment and existing profile into a reviewable draft
+  gentlesmith coach migrate      preview/apply one reviewed migration with backup
+  gentlesmith coach rollback     preview/apply a verified migration rollback
   gentlesmith engine status      show the configured assistant engine/model
   gentlesmith import [name]      create a draft from the safest scanned source
   gentlesmith browse             guided cockpit for forge/review/export/apply

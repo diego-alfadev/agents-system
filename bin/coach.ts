@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { confirm, input } from "@inquirer/prompts";
 import {
@@ -35,6 +36,10 @@ import {
   type GenerationSelection,
 } from "../src/application/engine-profile";
 import { createProfileDraftFromAssessment } from "../src/application/profile-draft";
+import {
+  applyProfileMigration,
+  rollbackProfileMigration,
+} from "../src/application/profile-migration";
 import { loadEngineProfile } from "../src/adapters/file-engine-profile-store";
 import { configureEngineProfile } from "./engine";
 import { PACKAGE_ROOT, resolveRuntimePaths, resolveUserPath } from "./runtime";
@@ -96,9 +101,17 @@ export async function runCoach(args = process.argv.slice(3)): Promise<void> {
     await runDraftCommand(args);
     return;
   }
+  if (subcommand === "migrate") {
+    await runMigrationCommand(args);
+    return;
+  }
+  if (subcommand === "rollback") {
+    await runRollbackCommand(args);
+    return;
+  }
 
   throw new Error(
-    `Unknown coach command: ${subcommand}. Try \`gentlesmith coach cleanup\`, \`gentlesmith coach assess\`, or \`gentlesmith coach draft\`.`,
+    `Unknown coach command: ${subcommand}. Try cleanup, assess, draft, migrate, or rollback.`,
   );
 }
 
@@ -153,6 +166,56 @@ async function runDraftCommand(args: string[]): Promise<void> {
     console.log(`Ownership-safe migration previews: ${result.migrationPreviews.length}`);
   }
   console.log("No live agent files were changed.");
+}
+
+async function runMigrationCommand(args: string[]): Promise<void> {
+  const draftDir = resolve(resolveUserPath(requiredFlag(args, "--from")));
+  const target = requiredFlag(args, "--target");
+  const apply = args.includes("--apply");
+  const result = await applyProfileMigration({
+    draftDir,
+    target,
+    runtimeHome: resolveRuntimePaths().runtimeHome,
+    homeDir: homedir(),
+    apply,
+  });
+
+  console.log(apply ? `Migration applied for ${target}.` : `Migration preview for ${target}.`);
+  console.log(`Source:  ${result.sourcePath}`);
+  console.log(`Preview: ${result.previewPath}`);
+  if (result.applied) {
+    console.log(`Backup: ${result.backupPath}`);
+    console.log(`Transaction: ${result.transactionId}`);
+    console.log(
+      `Rollback preview: gentlesmith coach rollback --transaction ${result.transactionId}`,
+    );
+  } else {
+    console.log("No live agent files were changed.");
+    console.log(
+      `Apply after review: gentlesmith coach migrate --from ${draftDir} --target ${target} --apply`,
+    );
+  }
+}
+
+async function runRollbackCommand(args: string[]): Promise<void> {
+  const transactionId = requiredFlag(args, "--transaction");
+  const apply = args.includes("--apply");
+  const result = await rollbackProfileMigration({
+    transactionId,
+    runtimeHome: resolveRuntimePaths().runtimeHome,
+    homeDir: homedir(),
+    apply,
+  });
+
+  console.log(apply ? `Rollback applied for ${result.target}.` : `Rollback preview for ${result.target}.`);
+  console.log(`Source: ${result.sourcePath}`);
+  console.log(`Backup: ${result.backupPath}`);
+  if (!result.rolledBack) {
+    console.log("No live agent files were changed.");
+    console.log(
+      `Apply rollback: gentlesmith coach rollback --transaction ${transactionId} --apply`,
+    );
+  }
 }
 
 function requiredFlag(args: string[], flag: string): string {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
@@ -53,7 +54,7 @@ export interface ProfileDraftResult {
   liveFilesChanged: false;
   targets: string[];
   previews: Array<{ target: string; path: string }>;
-  migrationPreviews: Array<{ target: string; path: string; sourcePath: string }>;
+  migrationPreviews: MigrationPreviewPlan[];
   artifacts: Array<{ ref: string; type: ArtifactType; privacy: Privacy }>;
   capabilities: Array<{ id: string; type: ProfileCapabilityType; targets: string[] }>;
   unassignedCapabilities: Array<{ id: string; kind: CapabilityCandidate["kind"]; target: string }>;
@@ -83,12 +84,13 @@ export interface MigrationReadinessItem {
   reason: string;
 }
 
-type MigrationStrategy = "marked-persona" | "section-aware-persona";
+export type MigrationStrategy = "marked-persona" | "section-aware-persona";
 
-interface MigrationPreviewPlan {
+export interface MigrationPreviewPlan {
   target: string;
   path: string;
   sourcePath: string;
+  sourceSha256: string;
   strategy: MigrationStrategy;
 }
 
@@ -238,7 +240,8 @@ async function buildMigrationPreviewPlans(
   const plans: MigrationPreviewPlan[] = [];
   for (const item of personaReview) {
     const sourcePath = await resolveSafeLiveInstructionPath(homeDir, item.path);
-    const current = await readFile(sourcePath, "utf8");
+    const currentBytes = await readFile(sourcePath);
+    const current = currentBytes.toString("utf8");
     const hasOwnedPersonaBlock =
       /<!-- gentle-ai:persona -->[\s\S]*?<!-- \/gentle-ai:persona -->/.test(current);
     const canDecomposeUnmarkedPersona =
@@ -248,6 +251,7 @@ async function buildMigrationPreviewPlans(
       target: item.target,
       path: join(outDir, "migration-previews", `${item.target}.md`),
       sourcePath: item.path,
+      sourceSha256: createHash("sha256").update(currentBytes).digest("hex"),
       strategy: hasOwnedPersonaBlock ? "marked-persona" : "section-aware-persona",
     });
   }

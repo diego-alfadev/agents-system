@@ -68,6 +68,17 @@ Supported engines are Codex, Claude Code, Gemini CLI, and OpenCode. The engine r
 
 For a goal-directed review, use `gentlesmith coach assess`. It asks what you believe exists, what outcome you want, what must be preserved, and whether profile suggestions are actually useful. The scan, exact prompt, proposal, and run metadata are written into a new `.gentlesmith-assessments/<timestamp>/` bundle. Nothing is applied to the live harness.
 
+After turning an assessment into a reviewed profile draft, migrate **one target at a time**:
+
+```bash
+gentlesmith coach migrate --from <draft-directory> --target codex
+gentlesmith coach migrate --from <draft-directory> --target codex --apply
+gentlesmith coach rollback --transaction <transaction-id>
+gentlesmith coach rollback --transaction <transaction-id> --apply
+```
+
+Migration is preview-first. Apply verifies that the live source has not changed since the draft was created, writes an integrity-checked backup under `~/.gentlesmith/backups/profile-migrations/`, and records a transaction. Rollback also previews by default and refuses to overwrite changes made after the migration.
+
 Successful bundles also contain `assessment.json`, which separates confirmed facts, interpretations, proposed actions, and missing evidence. Gentlesmith runs deterministic checks over this structure and surfaces contradictions such as claiming a rendered preview is live, asserting an unsupported persona owner, proposing an apply command before per-target review, or inventing an adapter configuration key.
 
 When the selected CLI exposes structured events, `agent-activity.json` records a privacy-safe trace of steps and tool names. It deliberately excludes tool arguments, tool results, file contents, and private reasoning.
@@ -148,6 +159,7 @@ Development from a local checkout remains possible with `bun link`, but the norm
 - No command writes final agent config files unless you pass `--apply` or explicitly confirm in the TUI.
 - Gentlesmith writes only managed overlay markers or `agent.gentlesmith-*` OpenCode entries.
 - `apply <profile>` previews by default; `apply <profile> --apply` writes the switch.
+- Coach migrations are one-target transactions with stale-source checks, durable backups, and guarded rollback.
 - Switch back with another profile: `gentlesmith apply jarvis --apply`.
 - Legacy cleanup is reversible: move `~/.gentlesmith` aside as a backup only from Troubleshooting/Legacy installs.
 

@@ -274,6 +274,9 @@ describe("assessment profile drafts", () => {
       const review = JSON.parse(await readFile(join(outDir, "draft-review.json"), "utf8"));
       expect(review.appliedChanges).toBe(false);
       expect(review.unassignedCapabilities).toHaveLength(2);
+      expect(review.migrationPreviews.every((item: { sourceSha256?: string }) =>
+        /^[a-f0-9]{64}$/.test(item.sourceSha256 ?? "")
+      )).toBe(true);
       expect(await readFile(join(runtimeHome, "profiles", "local-owner.yaml"), "utf8"))
         .toContain("name: local-owner");
     } finally {
