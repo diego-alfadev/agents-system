@@ -138,6 +138,7 @@ Recommended flow in Browse:
 ```text
 Forge profile draft
 Review latest bundle
+Align agent setup (one reviewed target at a time, with rollback)
 Export / review profile
 Preview / apply profile switch
 ```
