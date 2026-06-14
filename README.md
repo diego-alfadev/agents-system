@@ -143,6 +143,8 @@ Export / review profile
 Preview / apply profile switch
 ```
 
+`Align agent setup` can now run the complete safe path from the TUI: choose the existing profile that should become the source of truth, answer a short intent interview, let the configured local agent assess the detected harness, generate an isolated reviewable draft, and then validate one target. Generation never applies live changes; failed attempts remain available as assessment bundles for diagnosis.
+
 Development from a local checkout remains possible with `bun link`, but the normal beta install is the package above.
 
 ## 5-minute model

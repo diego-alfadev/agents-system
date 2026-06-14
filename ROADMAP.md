@@ -38,6 +38,7 @@ discover → understand → compose → validate → preview → apply → maint
 1. **Engine profiles** — deferred onboarding, explicit agent/model selection, quality/cost posture, risk warnings, and auditable run metadata.
 2. **Assessment v2** — structured proposal schema, observable execution trace, deterministic fact validation, and human-vs-agent comparison.
 3. **Jarvis dogfood migration** — review the generated Profile v1 draft, resolve capability ownership, and validate one target at a time through preview-first transactions with guarded rollback.
+   - The Browse cockpit now owns the assessment → draft → review → single-target migration path; command memorization is no longer required.
 4. **Native capability preservation** — portable semantic resources plus target-native opaque extensions and degradation warnings.
 5. **Unified TUI path** — make the default `gentlesmith` command cover scan, assess, forge, inspect, preview, and engine configuration.
 

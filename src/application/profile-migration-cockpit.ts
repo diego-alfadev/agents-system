@@ -18,6 +18,40 @@ export interface MigrationTransactionSummary {
   status: "applying" | "applied" | "rolling-back";
 }
 
+export function rankAlignmentProfiles<T extends { name: string; isLocal: boolean }>(
+  profiles: T[],
+  activeTargetProfiles: string[],
+): T[] {
+  const usage = new Map<string, number>();
+  for (const profile of activeTargetProfiles) {
+    usage.set(profile, (usage.get(profile) ?? 0) + 1);
+  }
+  return [...profiles].sort((left, right) =>
+    (usage.get(right.name) ?? 0) - (usage.get(left.name) ?? 0) ||
+    Number(right.isLocal) - Number(left.isLocal) ||
+    left.name.localeCompare(right.name)
+  );
+}
+
+export function preferLocalProfileOverrides<T extends { name: string; isLocal: boolean }>(
+  profiles: T[],
+): T[] {
+  const byName = new Map<string, T>();
+  for (const profile of profiles) {
+    const current = byName.get(profile.name);
+    if (!current || profile.isLocal) byName.set(profile.name, profile);
+  }
+  return Array.from(byName.values());
+}
+
+export function suggestAlignmentProfileName(profile: {
+  name: string;
+  include: string[];
+}): string {
+  const primaryPersona = profile.include.find((ref) => ref.startsWith("persona/"));
+  return primaryPersona?.split("/").at(-1) || profile.name.replace(/^local-/, "");
+}
+
 export async function listMigrationDrafts(searchRoot: string): Promise<MigrationDraftSummary[]> {
   const draftsRoot = join(searchRoot, ".gentlesmith-drafts");
   if (!existsSync(draftsRoot)) return [];

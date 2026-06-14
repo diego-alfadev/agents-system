@@ -5,6 +5,9 @@ import { join } from "node:path";
 import {
   listMigrationDrafts,
   listMigrationTransactions,
+  preferLocalProfileOverrides,
+  rankAlignmentProfiles,
+  suggestAlignmentProfileName,
 } from "../src/application/profile-migration-cockpit";
 
 describe("profile migration cockpit", () => {
@@ -62,6 +65,42 @@ describe("profile migration cockpit", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  test("ranks the active personal profile before bundled defaults", () => {
+    const ranked = rankAlignmentProfiles([
+      { name: "jarvis", isLocal: false },
+      { name: "trader", isLocal: true },
+      { name: "local-owner", isLocal: true },
+    ], ["local-owner", "local-owner", "jarvis"]);
+    expect(ranked.map((profile) => profile.name)).toEqual([
+      "local-owner",
+      "jarvis",
+      "trader",
+    ]);
+  });
+
+  test("suggests the primary persona instead of the local storage name", () => {
+    expect(suggestAlignmentProfileName({
+      name: "local-owner",
+      include: ["persona/jarvis", "rules/safety"],
+    })).toBe("jarvis");
+    expect(suggestAlignmentProfileName({
+      name: "local-finance",
+      include: ["rules/safety"],
+    })).toBe("finance");
+  });
+
+  test("uses the local profile when a bundled profile has the same name", () => {
+    const profiles = preferLocalProfileOverrides([
+      { name: "jarvis", isLocal: false, file: "/package/jarvis.yaml" },
+      { name: "jarvis", isLocal: true, file: "/home/jarvis.yaml" },
+      { name: "surgical", isLocal: false, file: "/package/surgical.yaml" },
+    ]);
+    expect(profiles.map((profile) => profile.file)).toEqual([
+      "/home/jarvis.yaml",
+      "/package/surgical.yaml",
+    ]);
   });
 });
 
