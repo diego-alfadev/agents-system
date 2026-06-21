@@ -30,7 +30,7 @@ import {
   isEngineId,
   listCliGenerationEngines,
 } from "../src/adapters/cli-generation-engine";
-import type { AgentProposal } from "../src/application/generation-engine";
+import { probeGenerationEngine, type AgentProposal } from "../src/application/generation-engine";
 import {
   evaluateAssistedTaskRisk,
   resolveGenerationSelection,
@@ -251,7 +251,10 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
   let result;
   try {
     result = await withAssessmentProgress(
-      () => runHarnessAssessment(scan, intent, engine, options, environmentEvidence),
+      async () => {
+        await probeGenerationEngine(engine, options);
+        return runHarnessAssessment(scan, intent, engine, options, environmentEvidence);
+      },
       engine.label,
     );
   } catch (error) {

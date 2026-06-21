@@ -26,6 +26,7 @@ import { scanAgentSetup, type SourceCandidate } from "../src/application/scan-se
 import { loadEngineProfile } from "../src/adapters/file-engine-profile-store";
 import { engineProfileSummary, evaluateAssistedTaskRisk } from "../src/application/engine-profile";
 import { createCliGenerationEngine } from "../src/adapters/cli-generation-engine";
+import { probeGenerationEngine } from "../src/application/generation-engine";
 import {
   AlignmentProposalError,
   createAlignmentProposal,
@@ -877,21 +878,24 @@ async function createAlignmentProposalFromBrowse() {
   try {
     const result = await withBrowseProgress(
       "Analyzing the harness and forging the reviewed profile",
-      () => createAlignmentProposal({
-        workspaceRoot: process.cwd(),
-        runtimeHome: PATHS.runtimeHome,
-        packageRoot: PACKAGE_ROOT,
-        profileName,
-        draftName,
-        intent: {
-          believedCurrentState,
-          desiredState,
-          boundaries: boundary ? [boundary] : [],
-          includeProfileSuggestions: false,
-        },
-        engine,
-        generationOptions: { model: assistant.model },
-      }),
+      async () => {
+        await probeGenerationEngine(engine, { model: assistant.model });
+        return createAlignmentProposal({
+          workspaceRoot: process.cwd(),
+          runtimeHome: PATHS.runtimeHome,
+          packageRoot: PACKAGE_ROOT,
+          profileName,
+          draftName,
+          intent: {
+            believedCurrentState,
+            desiredState,
+            boundaries: boundary ? [boundary] : [],
+            includeProfileSuggestions: false,
+          },
+          engine,
+          generationOptions: { model: assistant.model },
+        });
+      },
     );
     banner("Alignment Proposal Ready");
     console.log(`  ${c.green("✓")} Harness evidence collected.`);

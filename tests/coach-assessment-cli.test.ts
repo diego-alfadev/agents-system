@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const completeProposal = [
+  "GENTLESMITH_PROBE_OK",
   "## Executive assessment",
   "Keep the portable core small.",
   "## Confirmed current state",

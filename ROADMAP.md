@@ -183,7 +183,7 @@ The first three iterations should produce a trustworthy end-to-end dogfood resul
 - [x] Run a frozen Jarvis benchmark across economical, mid-tier, and frontier models and compare it with the human golden.
 - [x] Surface OpenCode JSONL provider errors even when the CLI exits successfully.
 - [x] Add initial task-risk policy on top of engine posture: quality recommended for whole-harness assessment, cheaper tiers allowed for bounded generation.
-- [ ] Probe model routability before a large run; model discovery alone is not sufficient.
+- [x] Probe model routability before saving engine configuration and before a large assessment; model discovery alone is not sufficient.
 - [ ] Capture token usage from Codex, Claude Code, and Gemini CLI when available.
 
 ## P8.6 — Portable core without native capability loss
