@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProfileManifestV1 } from "../src/domain/profile";
@@ -285,6 +285,8 @@ describe("profile rehydration plan", () => {
 
   test("exposes a read-only rehydration plan through Profile v1 CLI", async () => {
     const root = await mkdtemp(join(tmpdir(), "gentlesmith-rehydrate-cli-"));
+    const previousToken = process.env.GENTLESMITH_TEST_TOKEN;
+    process.env.GENTLESMITH_TEST_TOKEN = "configured";
     try {
       const profilePath = join(root, "gentlesmith.profile.yaml");
       await Bun.write(profilePath, [
@@ -299,28 +301,67 @@ describe("profile rehydration plan", () => {
         "    type: mcp",
         "    description: Persistent memory.",
         "    ownership: external",
+        "    portability: reinstallable",
+        "    env:",
+        "      - name: GENTLESMITH_TEST_TOKEN",
+        "        required: true",
+        "        secret: true",
         "    targets: [codex]",
         "",
       ].join("\n"));
       await mkdir(join(root, ".codex"), { recursive: true });
-      await Bun.write(join(root, ".codex", "config.toml"), "[mcp_servers.engram]\ncommand = 'engram'\n");
+      const emptyPath = join(root, "bin");
+      await mkdir(emptyPath, { recursive: true });
 
-      const output = JSON.parse(await runProfileV1Command([
+      const missingBinary = JSON.parse(await runProfileV1Command([
         "rehydrate",
         "--profile",
         profilePath,
         "--home",
         root,
+        "--path",
+        emptyPath,
         "--json",
       ]));
 
-      expect(output.readOnly).toBe(true);
-      expect(output.items).toEqual([expect.objectContaining({
+      expect(missingBinary.readOnly).toBe(true);
+      expect(missingBinary.items).toEqual([expect.objectContaining({
         id: "engram",
         target: "codex",
+        status: "missing-binary",
+      })]);
+
+      const executable = join(emptyPath, "engram");
+      await Bun.write(executable, "#!/bin/sh\nexit 0\n");
+      await chmod(executable, 0o755);
+      const missingConfig = JSON.parse(await runProfileV1Command([
+        "rehydrate", "--profile", profilePath, "--home", root, "--path", emptyPath, "--json",
+      ]));
+      expect(missingConfig.items).toEqual([expect.objectContaining({
+        status: "missing-config",
+      })]);
+
+      await Bun.write(join(root, ".codex", "config.toml"), "[mcp_servers.engram]\ncommand = 'engram'\n");
+      const present = JSON.parse(await runProfileV1Command([
+        "rehydrate", "--profile", profilePath, "--home", root, "--path", emptyPath, "--json",
+      ]));
+      expect(present.items).toEqual([expect.objectContaining({
         status: "present",
       })]);
+
+      const cleanEnvironment = JSON.parse(await runProfileV1Command([
+        "rehydrate", "--profile", profilePath, "--home", root, "--path", emptyPath, "--clean-env", "--json",
+      ]));
+      expect(cleanEnvironment.items).toEqual([expect.objectContaining({
+        status: "requires-secret",
+        blockers: expect.arrayContaining([
+          { kind: "environment", name: "GENTLESMITH_TEST_TOKEN", secret: true },
+        ]),
+      })]);
+      expect(JSON.stringify(cleanEnvironment)).not.toContain("configured");
     } finally {
+      if (previousToken === undefined) delete process.env.GENTLESMITH_TEST_TOKEN;
+      else process.env.GENTLESMITH_TEST_TOKEN = previousToken;
       await rm(root, { recursive: true, force: true });
     }
   });

@@ -13,6 +13,7 @@ import { modularizeAgentsProfile, type ModularizeAgentsResult } from "../src/app
 import { detectCapabilities } from "../src/application/detect-capabilities";
 import { discoverSkills } from "../src/application/discover-skills";
 import { buildRehydrationPlan } from "../src/application/rehydration-plan";
+import { collectLocalRehydrationEnvironment } from "../src/adapters/local-rehydration-environment";
 
 export async function runProfileV1Command(args: string[]): Promise<string> {
   const [command, ...rest] = args;
@@ -28,14 +29,21 @@ async function runRehydrate(args: string[]): Promise<string> {
   const profilePath = readRequiredFlag(args, "--profile");
   const homeDir = readFlag(args, "--home") ?? process.env.HOME ?? homedir();
   const profile = await loadProfileManifest(profilePath);
-  const [capabilityResult, skills] = await Promise.all([
+  const [capabilityResult, skills, environment] = await Promise.all([
     detectCapabilities({ homeDir }),
     discoverSkills(homeDir),
+    collectLocalRehydrationEnvironment({
+      profile,
+      homeDir,
+      pathEnv: readFlag(args, "--path") ?? process.env.PATH,
+      env: args.includes("--clean-env") ? {} : process.env,
+    }),
   ]);
   const plan = buildRehydrationPlan({
     profile,
     capabilities: capabilityResult.capabilities,
     skills,
+    environment,
   });
   if (args.includes("--json")) return `${JSON.stringify(plan, null, 2)}\n`;
 
@@ -43,17 +51,42 @@ async function runRehydrate(args: string[]): Promise<string> {
     `Rehydration plan: ${plan.profile}`,
     "Mode: read-only",
     `Present: ${plan.summary.present}`,
-    `Missing external: ${plan.summary.missingExternal}`,
-    `Missing adapter: ${plan.summary.missingAdapter}`,
+    `Missing binary: ${plan.summary.missingBinary}`,
+    `Missing config: ${plan.summary.missingConfig}`,
+    `Requires secret: ${plan.summary.requiresSecret}`,
+    `Externally managed: ${plan.summary.externallyManaged}`,
+    `Unsupported: ${plan.summary.unsupported}`,
+    "",
+    "Actions:",
+  ];
+  for (const action of plan.actions) {
+    lines.push(`- ${action.action}: ${action.subject} (${action.resources.length} resource target(s))`);
+    if (action.recipeIds.length > 0) lines.push(`  recipes: ${action.recipeIds.join(", ")}`);
+  }
+  if (plan.actions.length === 0) lines.push("- none; every declared resource is present");
+  lines.push(
     "",
     "Resources:",
-  ];
+  );
   for (const item of plan.items) {
     lines.push(`- ${item.kind} ${item.id} -> ${item.target}: ${item.status} (${item.action})`);
+    for (const blocker of item.blockers) lines.push(`  blocker: ${renderRehydrationBlocker(blocker)}`);
+    if (item.recipe) lines.push(`  recipe: ${item.recipe.id} (declarative, not executed)`);
   }
   if (plan.items.length === 0) lines.push("- none declared");
   lines.push("", "No installers or target configs were executed.", "");
   return lines.join("\n");
+}
+
+function renderRehydrationBlocker(blocker: import("../src/application/rehydration-plan").RehydrationBlocker): string {
+  switch (blocker.kind) {
+    case "binary": return `binary ${blocker.name}`;
+    case "configuration": return `target configuration ${blocker.target}`;
+    case "environment": return `${blocker.secret ? "secret" : "environment variable"} ${blocker.name}`;
+    case "local-path": return `local path ${blocker.path}`;
+    case "external-manager": return `external manager ${blocker.provider ?? "unknown"}`;
+    case "adapter": return `unsupported adapter for ${blocker.target}`;
+  }
 }
 
 async function runRender(args: string[]): Promise<string> {

@@ -191,6 +191,8 @@ The first three iterations should produce a trustworthy end-to-end dogfood resul
 - [ ] Model portable semantic intent separately from target-native implementation.
 - [x] Add minimal capability snapshot semantics: external ownership plus portable/reinstallable/snapshot/local-only state.
 - [x] Generate a read-only rehydration plan without executing installers or arbitrary shell commands.
+- [x] Split rehydration gaps into missing binary/config/secret, externally managed, and unsupported states.
+- [x] Add initial declarative recipes for Engram and Context7 plus verified gentle-ai manager routes.
 - [ ] Add verified acquisition recipes and adapter-managed installs resource by resource.
 - [ ] Preserve unsupported native resources as opaque, exportable target extensions instead of flattening or deleting them.
 - [ ] Report translation quality as exact, degraded, target-only, or unsupported.
