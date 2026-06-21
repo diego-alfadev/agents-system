@@ -241,6 +241,15 @@ gentlesmith v1 inspect \
   --json
 ```
 
+Compare a profile snapshot with the current machine without installing or changing anything:
+
+```bash
+gentlesmith v1 rehydrate \
+  --profile tests/fixtures/profile-v1/basic/gentlesmith.profile.yaml
+```
+
+The initial plan reports resources as present, missing-and-external, or waiting for a verified Gentlesmith adapter. It never emits or executes arbitrary install commands.
+
 Preview cataloging an existing `AGENTS.md`:
 
 ```bash
