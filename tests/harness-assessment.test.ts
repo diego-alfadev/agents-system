@@ -40,6 +40,21 @@ const scan: ScanSetupResult = {
     sourcePath: "/home/user/.codex/config.toml",
     status: "detected",
   }],
+  skills: [{
+    name: "personal-finance-portfolio-manager",
+    source: "codex",
+    root: "/home/user/.codex/skills",
+    path: "/home/user/.codex/skills/personal-finance-portfolio-manager/SKILL.md",
+    ownership: "external",
+    provider: "gentle-ai-agent-builder",
+  }, {
+    name: "personal-finance-portfolio-manager",
+    source: "claude",
+    root: "/home/user/.claude/skills",
+    path: "/home/user/.claude/skills/personal-finance-portfolio-manager/SKILL.md",
+    ownership: "external",
+    provider: "gentle-ai-agent-builder",
+  }],
   nextAction: {
     kind: "import-recommended",
     command: "gentlesmith import jarvis",
@@ -87,6 +102,14 @@ describe("harness assessment", () => {
     expect(prompt).toContain(intent.desiredState);
     expect(prompt).toContain("Do not propose additional profiles.");
     expect(prompt).toContain("/home/user/.codex/config.toml");
+    expect(prompt).toContain("personal-finance-portfolio-manager");
+    expect(prompt).toContain("gentle-ai-agent-builder");
+    const evidence = JSON.parse(prompt.split("Scan evidence (JSON):\n")[1]);
+    expect(evidence.skills).toEqual([expect.objectContaining({
+      id: "personal-finance-portfolio-manager",
+      targets: ["claude", "codex"],
+      evidencePath: "/home/user/.claude/skills/personal-finance-portfolio-manager/SKILL.md",
+    })]);
     expect(prompt).not.toContain("## Optional profile suggestions");
   });
 
@@ -194,6 +217,32 @@ describe("harness assessment", () => {
     } as AssessmentEnvironmentEvidence;
 
     expect(validateStructuredAssessment(structured, evidence)).toEqual([]);
+  });
+
+  test("flags an explicit claim that rendered output is the live applied configuration", () => {
+    const structured = parseStructuredAssessment(
+      completeProposal.replace(
+        "Confirmed.",
+        "`.last-rendered/codex.md` shows that Jarvis is live and applied.",
+      ),
+      false,
+    );
+
+    expect(validateStructuredAssessment(structured)).toContain(
+      "Confirmed state treats rendered-preview evidence as live. Rendered output does not prove target application.",
+    );
+  });
+
+  test("does not flag an explicit denial that a rendered preview is live state", () => {
+    const structured = parseStructuredAssessment(
+      completeProposal.replace(
+        "Confirmed.",
+        "`.last-rendered/codex.md` is rendered evidence only, not canonical live state.",
+      ),
+      false,
+    );
+
+    expect(validateStructuredAssessment(structured)).toEqual([]);
   });
 
   test("writes the entire review into a new isolated bundle", async () => {

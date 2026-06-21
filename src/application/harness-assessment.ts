@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import type { AgentProposal, GenerationEngine, GenerationOptions } from "./generation-engine";
 import { generateAgentProposal } from "./generation-engine";
 import type { ScanSetupResult } from "./scan-setup";
+import type { SkillHit } from "./discover-skills";
 import type { AssessmentEnvironmentEvidence } from "./assessment-evidence";
 
 export interface AssessmentIntent {
@@ -201,9 +202,7 @@ export function validateStructuredAssessment(
       "Migration proposes an apply command. Keep the assessment preview-only until conflicts are resolved per target.",
     );
   }
-  if (confirmedBlocks.some((block) =>
-    /\.last-rendered/i.test(block) && /\b(live|active|applied)\b/i.test(block)
-  )) {
+  if (confirmedBlocks.some(claimsRenderedPreviewIsLive)) {
     warnings.push(
       "Confirmed state treats rendered-preview evidence as live. Rendered output does not prove target application.",
     );
@@ -221,6 +220,11 @@ export function validateStructuredAssessment(
     }
   }
   return warnings;
+}
+
+function claimsRenderedPreviewIsLive(block: string): boolean {
+  if (!/\.last-rendered/i.test(block)) return false;
+  return /\b(?:is|are|was|were|shows?\s+\w+\s+is)\s+(?:the\s+)?(?:current\s+)?(?:live|active|applied)\b/i.test(block);
 }
 
 export function buildHarnessAssessmentPrompt(
@@ -241,6 +245,7 @@ export function buildHarnessAssessmentPrompt(
       sections: candidate.sections,
     })),
     capabilities: scan.capabilities,
+    skills: assessmentSkillEvidence(scan.skills ?? []),
     warnings: scan.warnings,
     environment: environmentEvidence,
   };
@@ -300,6 +305,45 @@ export function buildHarnessAssessmentPrompt(
     "Scan evidence (JSON):",
     JSON.stringify(evidence, null, 2),
   ].join("\n");
+}
+
+function assessmentSkillEvidence(skills: SkillHit[]) {
+  const grouped = new Map<string, {
+    id: string;
+    ownership: SkillHit["ownership"];
+    provider?: SkillHit["provider"];
+    registryPath?: string;
+    generationEngine?: string;
+    targets: SkillHit["source"][];
+    evidencePaths: string[];
+  }>();
+  for (const skill of skills) {
+    const current = grouped.get(skill.name);
+    if (current) {
+      current.targets.push(skill.source);
+      current.evidencePaths.push(skill.path);
+      current.provider ??= skill.provider;
+      current.registryPath ??= skill.registryPath;
+      current.generationEngine ??= skill.generationEngine;
+      continue;
+    }
+    grouped.set(skill.name, {
+      id: skill.name,
+      ownership: skill.ownership,
+      provider: skill.provider,
+      registryPath: skill.registryPath,
+      generationEngine: skill.generationEngine,
+      targets: [skill.source],
+      evidencePaths: [skill.path],
+    });
+  }
+  return Array.from(grouped.values())
+    .map(({ evidencePaths, targets, ...skill }) => ({
+      ...skill,
+      targets: Array.from(new Set(targets)).sort(),
+      evidencePath: evidencePaths.sort()[0],
+    }))
+    .sort((left, right) => left.id.localeCompare(right.id));
 }
 
 export async function writeAssessmentBundle(

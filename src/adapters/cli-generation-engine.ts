@@ -160,6 +160,7 @@ export function parseEngineGeneration(id: EngineId, output: string): EngineGener
 
   const text: string[] = [];
   const activity: EngineActivityEvent[] = [];
+  const errors: string[] = [];
   let usage: EngineGeneration["usage"];
   for (const line of output.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -179,7 +180,20 @@ export function parseEngineGeneration(id: EngineId, output: string): EngineGener
             status?: string;
           };
         };
+        error?: {
+          name?: string;
+          data?: {
+            message?: string;
+            statusCode?: number;
+          };
+        };
       };
+      if (event.type === "error") {
+        const name = event.error?.name ?? "error";
+        const status = event.error?.data?.statusCode;
+        const message = event.error?.data?.message ?? "Unknown provider error.";
+        errors.push(`${name}${status ? ` (${status})` : ""}: ${message}`.slice(0, 800));
+      }
       if (event.type === "text" && event.part?.text) text.push(event.part.text);
       if (event.type === "step_start") {
         activity.push({ type: "step", status: "started" });
@@ -208,6 +222,8 @@ export function parseEngineGeneration(id: EngineId, output: string): EngineGener
       continue;
     }
   }
+
+  if (errors.length > 0) throw new Error(`OpenCode ${errors.join(" | ")}`);
 
   return {
     content: text.join("\n"),

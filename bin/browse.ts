@@ -24,7 +24,7 @@ import {
 import { discoverRuntime, summarizeDiscovery } from "./discovery";
 import { scanAgentSetup, type SourceCandidate } from "../src/application/scan-setup";
 import { loadEngineProfile } from "../src/adapters/file-engine-profile-store";
-import { engineProfileSummary } from "../src/application/engine-profile";
+import { engineProfileSummary, evaluateAssistedTaskRisk } from "../src/application/engine-profile";
 import { createCliGenerationEngine } from "../src/adapters/cli-generation-engine";
 import {
   AlignmentProposalError,
@@ -871,6 +871,7 @@ async function createAlignmentProposalFromBrowse() {
   banner("Building Alignment Proposal");
   console.log(`  Profile: ${c.cyan(draftName)}`);
   console.log(`  AI help: ${c.dim(engineProfileSummary(assistant))}`);
+  console.log(`  ${c.dim(evaluateAssistedTaskRisk("harness-assessment", assistant.posture).notice)}`);
   console.log(`  ${c.dim("Scanning and generation are read-only. Nothing will be applied.")}\n`);
 
   try {

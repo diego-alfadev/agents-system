@@ -99,6 +99,7 @@ describe("coach assessment CLI", () => {
 
       expect(result.exitCode).toBe(0);
       expect(result.stdout.toString()).toContain("Assessment proposal completed");
+      expect(result.stdout.toString()).toContain("quality recommended · strong review required");
       expect(result.stdout.toString()).toContain("125 tokens");
       expect(await readFile(join(outDir, "agent-proposal.md"), "utf8")).toContain("Keep the portable core small.");
       expect(await readFile(sourcePath, "utf8")).toBe(source);

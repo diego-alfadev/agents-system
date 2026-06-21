@@ -173,4 +173,26 @@ describe("CLI generation engine adapters", () => {
     expect(JSON.stringify(parseEngineGeneration("opencode", output))).not.toContain("/secret");
     expect(JSON.stringify(parseEngineGeneration("opencode", output))).not.toContain("private chain");
   });
+
+  test("surfaces OpenCode error events even when the CLI exits successfully", () => {
+    const output = JSON.stringify({
+      type: "error",
+      error: {
+        name: "APIError",
+        data: {
+          message: "No payment method configured.",
+          statusCode: 401,
+          responseBody: "private provider response",
+        },
+      },
+    });
+
+    expect(() => parseEngineGeneration("opencode", output))
+      .toThrow("OpenCode APIError (401): No payment method configured.");
+    try {
+      parseEngineGeneration("opencode", output);
+    } catch (error) {
+      expect(String(error)).not.toContain("private provider response");
+    }
+  });
 });

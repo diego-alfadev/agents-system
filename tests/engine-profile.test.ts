@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   createEngineProfile,
   engineProfileSummary,
+  evaluateAssistedTaskRisk,
   resolveGenerationSelection,
 } from "../src/application/engine-profile";
 import {
@@ -82,5 +83,27 @@ describe("generation engine profiles", () => {
       posture: "economical",
       configuredAt: "2026-06-13T00:00:00.000Z",
     }))).toBe("AI help: economical · review carefully");
+  });
+
+  test("raises review requirements for whole-harness assessment by task risk", () => {
+    expect(evaluateAssistedTaskRisk("harness-assessment", "quality")).toMatchObject({
+      review: "standard",
+      proposalOnly: true,
+      notice: "Whole-harness assessment: quality mode · review-first.",
+    });
+    expect(evaluateAssistedTaskRisk("harness-assessment", "balanced")).toMatchObject({
+      review: "strong",
+      proposalOnly: true,
+      notice: "Whole-harness assessment: quality recommended · strong review required.",
+    });
+    expect(evaluateAssistedTaskRisk("harness-assessment", "economical")).toMatchObject({
+      review: "strong",
+      proposalOnly: true,
+      notice: "Whole-harness assessment: economical mode · proposal-only, verify every claim.",
+    });
+    expect(evaluateAssistedTaskRisk("bounded-generation", "economical")).toMatchObject({
+      review: "standard",
+      proposalOnly: false,
+    });
   });
 });

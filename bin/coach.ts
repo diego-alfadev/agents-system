@@ -32,6 +32,7 @@ import {
 } from "../src/adapters/cli-generation-engine";
 import type { AgentProposal } from "../src/application/generation-engine";
 import {
+  evaluateAssistedTaskRisk,
   resolveGenerationSelection,
   type GenerationSelection,
 } from "../src/application/engine-profile";
@@ -246,9 +247,7 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
   ));
   const prompt = buildHarnessAssessmentPrompt(scan, intent, environmentEvidence);
   console.log(`\n⚒ Assessing your harness with ${engine.label} · ${selection.model}...`);
-  if (selection.risk === "low-confidence") {
-    console.log("  Low-confidence engine profile: proposal-only, stronger validation required.");
-  }
+  console.log(`  ${evaluateAssistedTaskRisk("harness-assessment", selection.posture).notice}`);
   let result;
   try {
     result = await withAssessmentProgress(
