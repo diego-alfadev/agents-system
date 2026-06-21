@@ -1,7 +1,7 @@
 import type { Privacy } from "./artifact";
 import type { ResourceGraph } from "./resource-graph";
 
-export type PortabilityIssueKind = "artifact" | "capability";
+export type PortabilityIssueKind = "artifact" | "capability" | "skill";
 
 export interface PortabilityIssue {
   kind: PortabilityIssueKind;
@@ -37,6 +37,17 @@ export function checkPublicExportPortability(graph: ResourceGraph): PortabilityR
       artifact: capability.id,
       privacy,
       path: `capabilities.${capability.id}`,
+    });
+  }
+
+  for (const skill of graph.skills) {
+    const privacy = skill.privacy ?? "public";
+    if (privacy === "public") continue;
+    issues.push({
+      kind: "skill",
+      artifact: skill.id,
+      privacy,
+      path: `skills.${skill.id}`,
     });
   }
 

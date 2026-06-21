@@ -16,6 +16,8 @@ export interface ProfileTargetRef {
 }
 
 export type ProfileCapabilityType = "mcp" | "tool" | "command" | "hook" | "memory";
+export type ProfileCapabilityOwnership = "external" | "gentlesmith" | "adopted";
+export type ProfileCapabilityPortability = "portable" | "reinstallable" | "snapshot" | "local-only";
 
 export interface ProfileEnvRef {
   name: string;
@@ -34,9 +36,23 @@ export interface ProfileCapabilityRef {
   id: string;
   type: ProfileCapabilityType;
   description: string;
+  provider?: string;
+  ownership?: ProfileCapabilityOwnership;
+  portability?: ProfileCapabilityPortability;
   privacy?: Privacy;
   env?: ProfileEnvRef[];
   localPaths?: ProfileLocalPathRef[];
+  targets?: string[];
+  overrides?: Record<string, unknown>;
+}
+
+export interface ProfileSkillRef {
+  id: string;
+  description?: string;
+  provider?: string;
+  ownership?: ProfileCapabilityOwnership;
+  portability?: ProfileCapabilityPortability;
+  privacy?: Privacy;
   targets?: string[];
   overrides?: Record<string, unknown>;
 }
@@ -47,11 +63,14 @@ export interface ProfileManifestV1 {
   description?: string;
   artifacts: ProfileArtifactRef[];
   capabilities?: ProfileCapabilityRef[];
+  skills?: ProfileSkillRef[];
   targets?: Record<string, ProfileTargetRef>;
 }
 
 const exposures = new Set<Exposure>(["embed", "mention", "none"]);
 const capabilityTypes = new Set<ProfileCapabilityType>(["mcp", "tool", "command", "hook", "memory"]);
+const capabilityOwnership = new Set<ProfileCapabilityOwnership>(["external", "gentlesmith", "adopted"]);
+const capabilityPortability = new Set<ProfileCapabilityPortability>(["portable", "reinstallable", "snapshot", "local-only"]);
 const privacyValues = new Set<Privacy>(["public", "private", "local"]);
 
 export async function loadProfileManifest(path: string): Promise<ProfileManifestV1> {
@@ -75,9 +94,34 @@ function normalizeProfileManifest(raw: Record<string, unknown>, source: string):
 
   if (raw.description !== undefined) manifest.description = requireString(raw.description, `${source}.description`);
   if (raw.capabilities !== undefined) manifest.capabilities = normalizeCapabilities(raw.capabilities, source);
+  if (raw.skills !== undefined) manifest.skills = normalizeSkills(raw.skills, source);
   if (raw.targets !== undefined) manifest.targets = normalizeTargets(raw.targets, source);
 
   return manifest;
+}
+
+function normalizeSkills(value: unknown, source: string): ProfileSkillRef[] {
+  if (!Array.isArray(value)) throw new Error(`${source}.skills must be an array.`);
+  const seen = new Set<string>();
+  return value.map((item, index) => {
+    const raw = requireObject(item, `${source}.skills[${index}]`);
+    const id = requireString(raw.id, `${source}.skills[${index}].id`);
+    if (seen.has(id)) throw new Error(`${source}.skills contains duplicate id: ${id}`);
+    seen.add(id);
+    const out: ProfileSkillRef = { id };
+    if (raw.description !== undefined) out.description = requireString(raw.description, `${source}.skills[${index}].description`);
+    if (raw.provider !== undefined) out.provider = requireString(raw.provider, `${source}.skills[${index}].provider`);
+    if (raw.ownership !== undefined) {
+      out.ownership = requireEnum(raw.ownership, capabilityOwnership, `${source}.skills[${index}].ownership`, "external, gentlesmith, adopted");
+    }
+    if (raw.portability !== undefined) {
+      out.portability = requireEnum(raw.portability, capabilityPortability, `${source}.skills[${index}].portability`, "portable, reinstallable, snapshot, local-only");
+    }
+    if (raw.privacy !== undefined) out.privacy = requirePrivacy(raw.privacy, `${source}.skills[${index}].privacy`);
+    if (raw.targets !== undefined) out.targets = requireStringArray(raw.targets, `${source}.skills[${index}].targets`);
+    if (raw.overrides !== undefined) out.overrides = requireObject(raw.overrides, `${source}.skills[${index}].overrides`);
+    return out;
+  });
 }
 
 function normalizeArtifacts(value: unknown, source: string): ProfileArtifactRef[] {
@@ -118,6 +162,23 @@ function normalizeCapabilities(value: unknown, source: string): ProfileCapabilit
       description: requireString(raw.description, `${source}.capabilities[${index}].description`),
     };
 
+    if (raw.provider !== undefined) out.provider = requireString(raw.provider, `${source}.capabilities[${index}].provider`);
+    if (raw.ownership !== undefined) {
+      out.ownership = requireEnum(
+        raw.ownership,
+        capabilityOwnership,
+        `${source}.capabilities[${index}].ownership`,
+        "external, gentlesmith, adopted",
+      );
+    }
+    if (raw.portability !== undefined) {
+      out.portability = requireEnum(
+        raw.portability,
+        capabilityPortability,
+        `${source}.capabilities[${index}].portability`,
+        "portable, reinstallable, snapshot, local-only",
+      );
+    }
     if (raw.privacy !== undefined) out.privacy = requirePrivacy(raw.privacy, `${source}.capabilities[${index}].privacy`);
     if (raw.env !== undefined) out.env = normalizeEnvRefs(raw.env, `${source}.capabilities[${index}].env`);
     if (raw.localPaths !== undefined) out.localPaths = normalizeLocalPathRefs(raw.localPaths, `${source}.capabilities[${index}].localPaths`);
@@ -207,6 +268,18 @@ function requirePrivacy(value: unknown, label: string): Privacy {
 function requireBoolean(value: unknown, label: string): boolean {
   if (typeof value !== "boolean") throw new Error(`${label} must be a boolean.`);
   return value;
+}
+
+function requireEnum<T extends string>(
+  value: unknown,
+  allowed: Set<T>,
+  label: string,
+  valuesLabel: string,
+): T {
+  if (typeof value !== "string" || !allowed.has(value as T)) {
+    throw new Error(`${label} must be one of: ${valuesLabel}.`);
+  }
+  return value as T;
 }
 
 function requireObject(value: unknown, label: string): Record<string, unknown> {

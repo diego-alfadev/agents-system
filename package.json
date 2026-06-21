@@ -1,7 +1,7 @@
 {
   "name": "gentlesmith",
   "version": "0.4.0-beta.0",
-  "description": "Compose reusable prompt fragments into local AI-agent config overlays. Standalone or as a gentle-ai customization layer.",
+  "description": "Portable harness profiles for coding agents.",
   "type": "module",
   "bin": {
     "gentlesmith": "bin/distribute.ts"

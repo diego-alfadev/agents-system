@@ -31,6 +31,9 @@ capabilities:
   - id: context7
     type: mcp
     description: Fetch current library documentation through Context7.
+    provider: context7
+    ownership: external
+    portability: reinstallable
     privacy: public
     targets: [codex, claude]
   - id: coolify-api
@@ -42,6 +45,14 @@ capabilities:
         required: true
         secret: true
         description: Coolify API token from the local environment.
+skills:
+  - id: coolify-manager
+    description: External Coolify operations skill.
+    provider: skills.sh
+    ownership: external
+    portability: reinstallable
+    privacy: public
+    targets: [codex, claude]
 artifacts:
   - ref: artifacts/rules/safety.md
     exposure: embed
@@ -71,6 +82,9 @@ capabilities:
   - id: context7
     type: mcp
     description: Fetch current library documentation through Context7.
+    provider: context7
+    ownership: external
+    portability: reinstallable
     privacy: public
     targets: [codex, claude]
   - id: coolify-api
@@ -90,6 +104,10 @@ capabilities:
 
 Rules:
 
+- `provider` records the known external ecosystem or tool without making Gentlesmith depend on it.
+- `ownership` is `external`, `gentlesmith`, or `adopted`; detected plumbing defaults to `external`.
+- `portability` is `portable`, `reinstallable`, `snapshot`, or `local-only`.
+- A `snapshot` preserves what exists today without claiming Gentlesmith can reinstall it yet.
 - Store environment variable names, never secret values.
 - `env[].value` is rejected. Use `${env:NAME}` semantics at adapter/render time instead.
 - Artifacts can require capabilities by id through `requires.capabilities`.
@@ -110,6 +128,23 @@ Current levels:
 | `adapter-managed` | Reserved for future adapters that safely write target-specific config. |
 
 This is intentionally conservative: the matrix prevents false portability claims before adapter-specific MCP/tool/hook writes exist.
+
+## External skills
+
+External skills are first-class profile resources, separate from the optional `skill-ref` artifact that tells an agent when to use one.
+
+```yaml
+skills:
+  - id: personal-finance-portfolio-manager
+    description: Personal finance workflow generated outside Gentlesmith.
+    provider: gentle-ai-agent-builder
+    ownership: external
+    portability: snapshot
+    privacy: private
+    targets: [claude, codex, gemini, opencode]
+```
+
+Gentlesmith records provenance and installation locations in target overrides when known. It does not copy or take ownership of external `SKILL.md` content unless the user explicitly adopts it.
 
 ## Artifact frontmatter
 

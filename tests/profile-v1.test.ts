@@ -41,8 +41,22 @@ describe("profile v1 manifest and artifacts", () => {
     expect(profile.name).toBe("jarvis-portable");
     expect(profile.artifacts).toHaveLength(4);
     expect(profile.capabilities?.map((capability) => capability.id)).toEqual(["context7", "coolify-api"]);
+    expect(profile.capabilities?.[0]).toMatchObject({
+      provider: "context7",
+      ownership: "external",
+      portability: "reinstallable",
+    });
     expect(profile.capabilities?.[1].env?.[0]).toMatchObject({ name: "COOLIFY_TOKEN", secret: true, required: true });
     expect(profile.capabilities?.[1].localPaths?.[0]).toMatchObject({ path: "~/.config/coolify/config.json", required: false });
+    expect(profile.skills).toEqual([{
+      id: "coolify-manager",
+      description: "External Coolify operations skill.",
+      provider: "skills.sh",
+      ownership: "external",
+      portability: "reinstallable",
+      privacy: "public",
+      targets: ["codex", "claude"],
+    }]);
     expect(profile.artifacts[0]).toEqual({
       ref: "artifacts/rules/safety.md",
       exposure: "embed",
@@ -52,6 +66,34 @@ describe("profile v1 manifest and artifacts", () => {
         },
       },
     });
+  });
+
+  test("rejects invalid capability ownership and portability metadata", () => {
+    expect(() => parseProfileManifest([
+      "schemaVersion: 1",
+      "name: invalid-capability-snapshot",
+      "artifacts: []",
+      "capabilities:",
+      "  - id: context7",
+      "    type: mcp",
+      "    description: Current docs MCP.",
+      "    ownership: unknown-owner",
+      "    portability: magical",
+      "",
+    ].join("\n"))).toThrow("ownership must be one of: external, gentlesmith, adopted");
+
+    expect(() => parseProfileManifest([
+      "schemaVersion: 1",
+      "name: invalid-capability-portability",
+      "artifacts: []",
+      "capabilities:",
+      "  - id: context7",
+      "    type: mcp",
+      "    description: Current docs MCP.",
+      "    ownership: external",
+      "    portability: magical",
+      "",
+    ].join("\n"))).toThrow("portability must be one of: portable, reinstallable, snapshot, local-only");
   });
 
   test("parses minimal neutral frontmatter and preserves body content", async () => {
@@ -264,6 +306,17 @@ describe("resource graph and rendering", () => {
       targetType: "capability",
     });
     expect(graph.capabilities.map((capability) => capability.id)).toEqual(["context7", "coolify-api"]);
+    expect(graph.skills).toEqual([expect.objectContaining({
+      id: "coolify-manager",
+      provider: "skills.sh",
+      ownership: "external",
+    })]);
+    expect(graph.edges).toContainEqual({
+      from: "jarvis-portable",
+      to: "coolify-manager",
+      reason: "reference",
+      targetType: "skill",
+    });
     expect(graph.warnings).toEqual([]);
     expect(graph.nodes.find((node) => node.id === "safety")?.overrides).toEqual({
       "markdown-managed-block": {
@@ -367,6 +420,41 @@ describe("resource graph and rendering", () => {
 
     expect(raw).toContain("coolify-api");
     expect(graph.warnings).toContain("Capability dependency not declared: coolify-api required by coolify-deploy");
+  });
+
+  test("warns when artifacts require undeclared skills", async () => {
+    const graph = await buildResourceGraph({
+      schemaVersion: 1,
+      name: "missing-skill",
+      artifacts: [{ ref: "artifacts/workflows/coolify-deploy.md" }],
+      capabilities: [{
+        id: "coolify-api",
+        type: "tool",
+        description: "Coolify API.",
+      }],
+      skills: [],
+    }, { baseDir: join(fixtures, "basic") });
+
+    expect(graph.warnings).toContain("Skill dependency not declared: coolify-manager required by coolify-deploy");
+  });
+
+  test("blocks public exports that include private external skills", async () => {
+    const profile = await loadProfileManifest(join(fixtures, "basic", "gentlesmith.profile.yaml"));
+    const graph = await buildResourceGraph({
+      ...profile,
+      skills: [{
+        id: "private-skill",
+        privacy: "private",
+        ownership: "external",
+      }],
+    }, { baseDir: join(fixtures, "basic") });
+
+    expect(checkPublicExportPortability(graph).issues).toContainEqual({
+      kind: "skill",
+      artifact: "private-skill",
+      privacy: "private",
+      path: "skills.private-skill",
+    });
   });
 
 

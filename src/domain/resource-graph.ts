@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, posix, win32 } from "node:path";
 import { parseArtifactMarkdown, type ArtifactDocument, type Exposure } from "./artifact";
-import type { ProfileCapabilityRef, ProfileManifestV1 } from "./profile";
+import type { ProfileCapabilityRef, ProfileManifestV1, ProfileSkillRef } from "./profile";
 
 export type ResourceEdgeReason = "requires" | "reference" | "discovered";
 export type ResourceEdgeTargetType = "artifact" | "skill" | "capability";
@@ -29,6 +29,7 @@ export interface ResourceGraph {
   nodes: ResourceGraphNode[];
   edges: ResourceGraphEdge[];
   capabilities: ProfileCapabilityRef[];
+  skills: ProfileSkillRef[];
   warnings: string[];
 }
 
@@ -74,10 +75,28 @@ export async function buildResourceGraph(
     edges.push({ from: profile.name, to: capability.id, reason: "reference", targetType: "capability" });
   }
 
+  const skills = profile.skills ?? [];
+  for (const skill of skills) {
+    edges.push({ from: profile.name, to: skill.id, reason: "reference", targetType: "skill" });
+  }
+
   assertArtifactDependenciesResolve(nodes, edges);
   warnings.push(...collectCapabilityWarnings(profile, capabilities, edges));
+  warnings.push(...collectSkillWarnings(skills, edges));
 
-  return { profile, nodes, edges, capabilities, warnings };
+  return { profile, nodes, edges, capabilities, skills, warnings };
+}
+
+function collectSkillWarnings(skills: ProfileSkillRef[], edges: ResourceGraphEdge[]): string[] {
+  const declared = new Set(skills.map((skill) => skill.id));
+  const warnings: string[] = [];
+  for (const edge of edges) {
+    if (edge.reason !== "requires" || edge.targetType !== "skill") continue;
+    if (!declared.has(edge.to)) {
+      warnings.push(`Skill dependency not declared: ${edge.to} required by ${edge.from}`);
+    }
+  }
+  return warnings;
 }
 
 function addRequiresEdges(
