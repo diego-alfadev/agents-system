@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { detectCapabilities, type CapabilityCandidate } from "./detect-capabilities";
+import { discoverSkills, type SkillHit } from "./discover-skills";
 import { isGeneratedAgentOutput } from "../domain/generated-output";
 import { catalogAgentsMarkdown } from "../importers/agents-cataloger";
 
@@ -43,6 +44,7 @@ export interface ScanSetupResult {
   homeDir: string;
   candidates: SourceCandidate[];
   capabilities: CapabilityCandidate[];
+  skills?: SkillHit[];
   nextAction: ScanNextAction;
   warnings: string[];
 }
@@ -103,7 +105,10 @@ export async function scanAgentSetup(input: ScanSetupInput = {}): Promise<ScanSe
   }
 
   const rankedCandidates = markRecommendedSource(candidates);
-  const capabilityResult = await detectCapabilities({ homeDir });
+  const [capabilityResult, skills] = await Promise.all([
+    detectCapabilities({ homeDir }),
+    discoverSkills(homeDir),
+  ]);
   warnings.push(...capabilityResult.warnings);
 
   return {
@@ -111,6 +116,7 @@ export async function scanAgentSetup(input: ScanSetupInput = {}): Promise<ScanSe
     homeDir,
     candidates: rankedCandidates,
     capabilities: capabilityResult.capabilities,
+    skills,
     nextAction: buildNextAction(rankedCandidates),
     warnings,
   };

@@ -28,6 +28,8 @@ describe("assessment profile drafts", () => {
         "  - persona/jarvis",
         "  - rules/safety",
         "  - integrations/engram",
+        "skills:",
+        "  - personal-finance-portfolio-manager",
         "",
       ].join("\n"));
       await Bun.write(
@@ -44,6 +46,20 @@ describe("assessment profile drafts", () => {
       );
       await mkdir(join(root, ".codex"), { recursive: true });
       await mkdir(join(root, ".claude"), { recursive: true });
+      await mkdir(join(root, ".codex", "skills", "personal-finance-portfolio-manager"), { recursive: true });
+      await Bun.write(
+        join(root, ".codex", "skills", "personal-finance-portfolio-manager", "SKILL.md"),
+        "# Personal Finance & Portfolio Manager\n",
+      );
+      await mkdir(join(root, ".config", "gentle-ai"), { recursive: true });
+      await Bun.write(join(root, ".config", "gentle-ai", "custom-agents.json"), JSON.stringify({
+        version: 1,
+        agents: [{
+          name: "personal-finance-portfolio-manager",
+          generation_engine: "claude-code",
+          installed_agents: ["codex"],
+        }],
+      }));
       await Bun.write(join(root, ".codex", "AGENTS.md"), [
         "## Rules",
         "",
@@ -190,12 +206,29 @@ describe("assessment profile drafts", () => {
       expect(result.targets).toEqual(["claude", "codex"]);
       expect(result.previews.map((preview) => preview.target)).toEqual(["claude", "codex"]);
       expect(result.capabilities).toEqual([
-        { id: "engram", type: "mcp", targets: ["claude", "codex"] },
+        {
+          id: "engram",
+          type: "mcp",
+          ownership: "external",
+          portability: "snapshot",
+          targets: ["claude", "codex"],
+        },
       ]);
       expect(result.unassignedCapabilities).toEqual([
         { id: "notify", kind: "hook", target: "codex" },
         { id: "unrelated", kind: "plugin", target: "cursor" },
       ]);
+      expect(result.skills).toEqual([expect.objectContaining({
+        id: "personal-finance-portfolio-manager",
+        provider: "gentle-ai-agent-builder",
+        ownership: "external",
+        portability: "snapshot",
+        privacy: "private",
+        targets: ["codex"],
+        overrides: expect.objectContaining({
+          generationEngine: "claude-code",
+        }),
+      })]);
       expect(result.capabilityReview).toEqual([
         {
           id: "notify",

@@ -765,6 +765,7 @@ describe("setup scan", () => {
       expect(result.capabilities).toContainEqual(expect.objectContaining({ target: "claude", kind: "plugin", id: "engram@engram" }));
       expect(result.capabilities).toContainEqual(expect.objectContaining({ target: "claude", kind: "mcp", id: "engram" }));
       expect(result.capabilities).toContainEqual(expect.objectContaining({ target: "gemini", kind: "mcp", id: "context7" }));
+      expect(result.skills).toEqual([]);
       expect(result.nextAction).toEqual({
         kind: "import-recommended",
         command: "gentlesmith import jarvis",
@@ -775,6 +776,7 @@ describe("setup scan", () => {
       const rendered = renderScanResult(result);
       expect(rendered).toContain("gentlesmith — scan");
       expect(rendered).toContain("Sources: 4 found");
+      expect(rendered).toContain("Skills: 0 detected");
       expect(rendered).toContain("Recommended source:");
       expect(rendered).toContain("Details:");
       expect(rendered).not.toContain("Agent instruction files:");

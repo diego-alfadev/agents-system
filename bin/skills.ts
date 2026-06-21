@@ -73,7 +73,8 @@ async function listDiscoveredSkills(): Promise<void> {
       console.log(`${skill.source}:`);
       lastSource = skill.source;
     }
-    console.log(`  - ${skill.name}  (${skill.path})`);
+    const provider = skill.provider ? ` [${skill.provider}]` : "";
+    console.log(`  - ${skill.name}${provider}  (${skill.path})`);
   }
 }
 

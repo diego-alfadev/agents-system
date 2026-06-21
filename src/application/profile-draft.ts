@@ -10,7 +10,9 @@ import type {
   ProfileCapabilityRef,
   ProfileCapabilityType,
   ProfileManifestV1,
+  ProfileSkillRef,
 } from "../domain/profile";
+import { discoverSkills, type SkillHit } from "./discover-skills";
 import type { CapabilityCandidate, ScanSetupResult } from "./scan-setup";
 import {
   writeAssimilatedProfileBundle,
@@ -22,6 +24,7 @@ interface LegacyProfile {
   name: string;
   description?: string;
   include: string[];
+  skills?: string[];
 }
 
 interface AssessmentContext {
@@ -56,7 +59,15 @@ export interface ProfileDraftResult {
   previews: Array<{ target: string; path: string }>;
   migrationPreviews: MigrationPreviewPlan[];
   artifacts: Array<{ ref: string; type: ArtifactType; privacy: Privacy }>;
-  capabilities: Array<{ id: string; type: ProfileCapabilityType; targets: string[] }>;
+  capabilities: Array<{
+    id: string;
+    type: ProfileCapabilityType;
+    provider?: string;
+    ownership?: ProfileCapabilityRef["ownership"];
+    portability?: ProfileCapabilityRef["portability"];
+    targets: string[];
+  }>;
+  skills: ProfileSkillRef[];
   unassignedCapabilities: Array<{ id: string; kind: CapabilityCandidate["kind"]; target: string }>;
   capabilityReview: CapabilityReviewItem[];
   personaReview: PersonaReviewItem[];
@@ -119,6 +130,8 @@ export async function createProfileDraftFromAssessment(
   ));
   const capabilitySelection = selectProfileCapabilities(profile.include, context.scan.capabilities);
   const capabilities = promoteCapabilities(capabilitySelection.selected);
+  const discoveredSkills = await discoverSkills(context.scan.homeDir);
+  const skills = promoteSkills(profile.skills ?? [], discoveredSkills);
   const targets = Array.from(new Set(capabilitySelection.selected.map((item) =>
     requireSafeTarget(item.target)
   ))).sort();
@@ -139,6 +152,7 @@ export async function createProfileDraftFromAssessment(
       exposure: "embed",
     })),
     ...(capabilities.length > 0 ? { capabilities } : {}),
+    ...(skills.length > 0 ? { skills } : {}),
     ...(targets.length > 0
       ? {
           targets: Object.fromEntries(targets.map((target) => [
@@ -192,7 +206,15 @@ export async function createProfileDraftFromAssessment(
         sourceProfile: profile.name,
         desiredState: context.intent?.desiredState,
         targets,
-        capabilities: capabilities.map(({ id, type, targets }) => ({ id, type, targets: targets ?? [] })),
+        capabilities: capabilities.map(({ id, type, provider, ownership, portability, targets }) => ({
+          id,
+          type,
+          provider,
+          ownership,
+          portability,
+          targets: targets ?? [],
+        })),
+        skills,
         unassignedCapabilities,
         capabilityReview,
         personaReview,
@@ -223,8 +245,12 @@ export async function createProfileDraftFromAssessment(
     capabilities: capabilities.map((capability) => ({
       id: capability.id,
       type: capability.type,
+      provider: capability.provider,
+      ownership: capability.ownership,
+      portability: capability.portability,
       targets: capability.targets ?? [],
     })),
+    skills,
     unassignedCapabilities,
     capabilityReview,
     personaReview,
@@ -439,8 +465,57 @@ async function loadLegacyProfile(
   if (!parsed.include.every((ref) => typeof ref === "string" && ref.trim())) {
     throw new Error(`Invalid legacy profile include list: ${path}`);
   }
+  if (parsed.skills !== undefined && (
+    !Array.isArray(parsed.skills) ||
+    !parsed.skills.every((skill) => typeof skill === "string" && skill.trim().length > 0)
+  )) {
+    throw new Error(`Invalid legacy profile skills list: ${path}`);
+  }
   for (const ref of parsed.include) requirePortableRelativeRef(ref);
   return parsed as LegacyProfile;
+}
+
+function promoteSkills(skillIds: string[], discovered: SkillHit[]): ProfileSkillRef[] {
+  return Array.from(new Set(skillIds)).sort().map((id) => {
+    const matches = discovered.filter((skill) => skill.name === id);
+    const provider = matches.find((skill) => skill.provider)?.provider;
+    const targets = Array.from(new Set(matches
+      .map((skill) => skillTarget(skill.source))
+      .filter((target): target is string => Boolean(target)))).sort();
+    const sources = Object.fromEntries(matches.map((skill) => [skill.source, skill.path]));
+    const registryPath = matches.find((skill) => skill.registryPath)?.registryPath;
+    const generationEngine = matches.find((skill) => skill.generationEngine)?.generationEngine;
+    return {
+      id,
+      description: `External skill referenced by the source profile: ${id}.`,
+      ...(provider ? { provider } : {}),
+      ownership: "external",
+      portability: "snapshot",
+      privacy: "private",
+      ...(targets.length > 0 ? { targets } : {}),
+      ...(matches.length > 0
+        ? {
+            overrides: {
+              sources,
+              ...(registryPath ? { registryPath } : {}),
+              ...(generationEngine ? { generationEngine } : {}),
+            },
+          }
+        : {}),
+    };
+  });
+}
+
+function skillTarget(source: SkillHit["source"]): string | undefined {
+  switch (source) {
+    case "claude":
+    case "codex":
+    case "gemini":
+    case "opencode":
+      return source;
+    default:
+      return undefined;
+  }
 }
 
 async function promoteLegacyFragment(
@@ -516,6 +591,8 @@ function promoteCapabilities(candidates: CapabilityCandidate[]): ProfileCapabili
       id: candidate.id,
       type,
       description: `Detected ${candidate.kind} capability from the local ${candidate.target} setup.`,
+      ownership: "external",
+      portability: "snapshot",
       privacy: "local",
       targets: [candidate.target],
       overrides: {

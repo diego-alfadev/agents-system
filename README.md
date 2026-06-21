@@ -50,6 +50,8 @@ gentlesmith browse
 
 The first-run experience should not require memorizing a long command. `scan` is read-only: it detects personal/system instruction files, generated Gentlesmith output, project overlays, and known MCP/plugin/hook/agent capabilities before you decide what to import.
 
+Skill discovery also preserves external provenance where it is known. For example, skills registered by gentle-ai's Agent Builder are shown as externally managed seeds rather than silently becoming Gentlesmith-owned artifacts.
+
 By default, `import` stays target-neutral: it modularizes your source into a portable profile without choosing Codex, Claude, OpenCode, Gemini, or any other target. Pass `--target <name>` only when you intentionally want to pull target-specific detected capabilities into that draft.
 
 When multiple personal/system instruction files exist, Gentlesmith does not treat any agent as the canonical master. `scan` ranks one safe starter source for convenience, but you can import any source explicitly with `gentlesmith import jarvis --source <path>`.
