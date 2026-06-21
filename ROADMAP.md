@@ -1,6 +1,6 @@
 # Roadmap — gentlesmith
 
-Goal: make gentlesmith the forge-first harness management layer for AI coding agents.
+Goal: make gentlesmith the portable harness-profile layer for AI coding agents.
 
 ## North Star
 
@@ -14,9 +14,9 @@ The near-term product must optimize for **time-to-value under 5 minutes**: scan 
 
 Strategic rule: first model capabilities as first-class profile resources, then automate adapter-specific writes. Do not build broad "scan everything" or MCP-server automation before the profile model and safety checks can represent what they discover or mutate.
 
-## Current progress — 2026-06-13
+## Current progress — 2026-06-21
 
-**Estimated completion toward a useful public beta: 76%.**
+**Estimated completion toward a useful public beta: 80%.**
 
 This percentage measures the product loop, not the number of checked boxes:
 
@@ -35,12 +35,11 @@ discover → understand → compose → validate → preview → apply → maint
 
 ### Next five iterations
 
-1. **Engine profiles** — deferred onboarding, explicit agent/model selection, quality/cost posture, risk warnings, and auditable run metadata.
-2. **Assessment v2** — structured proposal schema, observable execution trace, deterministic fact validation, and human-vs-agent comparison.
-3. **Jarvis dogfood migration** — review the generated Profile v1 draft, resolve capability ownership, and validate one target at a time through preview-first transactions with guarded rollback.
-   - The Browse cockpit now owns the assessment → draft → review → single-target migration path; command memorization is no longer required.
-4. **Native capability preservation** — portable semantic resources plus target-native opaque extensions and degradation warnings.
-5. **Unified TUI path** — make the default `gentlesmith` command cover scan, assess, forge, inspect, preview, and engine configuration.
+1. **Stabilize the Jarvis human golden** — finalize the intended profile and set gentle-ai to unmanaged/custom persona mode before any sync.
+2. **Task-risk engine policy** — recommend quality for whole-harness migration, probe model routability, and extend usage telemetry beyond OpenCode.
+3. **Rehydration detail** — split gaps into missing binary, missing config, externally managed, and adapter-installable; add verified recipes one resource at a time.
+4. **Native capability preservation** — retain target-only resources and report exact/degraded/unsupported translation instead of flattening them.
+5. **Unified TUI path** — make the default `gentlesmith` command cover scan, assess, forge, inspect, preview, capability gaps, and engine configuration.
 
 The first three iterations should produce a trustworthy end-to-end dogfood result. The remaining two turn that result into the public beta experience.
 
@@ -136,6 +135,10 @@ The first three iterations should produce a trustworthy end-to-end dogfood resul
 - [x] Extend `inspect` to show behavior + capabilities + environment contract.
 - [x] Add conservative adapter capability matrix for Claude Code, Codex, OpenCode, Antigravity, Pi, and gentle-ai.
 - [x] Start with "detect and warn" for capabilities before writing full target-specific MCP/tool/hook config.
+- [x] Record capability provider, ownership, and portability in Profile v1 exports and generated drafts.
+- [ ] Detect provenance for known managers such as gentle-ai instead of leaving detected providers generic.
+- [x] Detect gentle-ai Agent Builder skill provenance from its registry across Claude, Codex, Gemini, and OpenCode installations.
+- [x] Promote selected external skills into the Profile v1 graph with ownership/provenance instead of copying them silently.
 - [ ] Promote selected capabilities from `detect-only` to adapter-managed writes once each target contract is verified.
 
 ## P8 — Time-to-value scan path
@@ -177,10 +180,18 @@ The first three iterations should produce a trustworthy end-to-end dogfood resul
 - [x] Treat economical/free models as lower-confidence proposal engines, not as automatic migration authorities.
 - [x] Require preview-only migration warnings for low-confidence engines.
 - [x] Preserve a custom mode for power users and future local/OpenAI-compatible providers.
+- [x] Run a frozen Jarvis benchmark across economical, mid-tier, and frontier models and compare it with the human golden.
+- [x] Surface OpenCode JSONL provider errors even when the CLI exits successfully.
+- [x] Add initial task-risk policy on top of engine posture: quality recommended for whole-harness assessment, cheaper tiers allowed for bounded generation.
+- [ ] Probe model routability before a large run; model discovery alone is not sufficient.
+- [ ] Capture token usage from Codex, Claude Code, and Gemini CLI when available.
 
 ## P8.6 — Portable core without native capability loss
 
 - [ ] Model portable semantic intent separately from target-native implementation.
+- [x] Add minimal capability snapshot semantics: external ownership plus portable/reinstallable/snapshot/local-only state.
+- [x] Generate a read-only rehydration plan without executing installers or arbitrary shell commands.
+- [ ] Add verified acquisition recipes and adapter-managed installs resource by resource.
 - [ ] Preserve unsupported native resources as opaque, exportable target extensions instead of flattening or deleting them.
 - [ ] Report translation quality as exact, degraded, target-only, or unsupported.
 - [ ] Represent custom agents/chat modes as more than persona: instructions, model policy, tool policy, and handoffs.
