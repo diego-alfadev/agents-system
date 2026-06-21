@@ -51,6 +51,11 @@ describe("profile rehydration plan", () => {
         ownership: "external",
         provider: "gentle-ai-agent-builder",
       }],
+      environment: {
+        availableExecutables: ["engram"],
+        environmentVariables: [],
+        existingLocalPaths: [],
+      },
     });
 
     expect(plan.items).toContainEqual(expect.objectContaining({
@@ -64,18 +69,36 @@ describe("profile rehydration plan", () => {
       kind: "capability",
       id: "engram",
       target: "claude",
-      status: "missing-external",
-      action: "request-external-install",
+      status: "missing-config",
+      action: "review-configuration",
+      recipe: expect.objectContaining({ id: "mcp-engram-v1" }),
     }));
     expect(plan.items).toContainEqual(expect.objectContaining({
       kind: "skill",
       id: "personal-finance-portfolio-manager",
       target: "claude",
-      status: "missing-external",
-      action: "request-external-install",
+      status: "externally-managed",
+      action: "use-external-manager",
     }));
     expect(JSON.stringify(plan)).not.toContain("brew install");
-    expect(plan.summary).toEqual({ present: 2, missingExternal: 2, missingAdapter: 0 });
+    expect(plan.summary).toEqual({
+      present: 2,
+      missingBinary: 0,
+      missingConfig: 1,
+      requiresSecret: 0,
+      externallyManaged: 1,
+      unsupported: 0,
+    });
+    expect(plan.actions).toEqual([
+      expect.objectContaining({
+        key: "review-configuration:claude",
+        resources: [{ kind: "capability", id: "engram", target: "claude" }],
+      }),
+      expect.objectContaining({
+        key: "use-external-manager:gentle-ai-agent-builder",
+        resources: [{ kind: "skill", id: "personal-finance-portfolio-manager", target: "claude" }],
+      }),
+    ]);
   });
 
   test("does not promise writes for missing Gentlesmith-owned resources", () => {
@@ -95,11 +118,16 @@ describe("profile rehydration plan", () => {
       },
       capabilities: [],
       skills: [],
+      environment: {
+        availableExecutables: [],
+        environmentVariables: [],
+        existingLocalPaths: [],
+      },
     });
 
     expect(plan.items).toEqual([expect.objectContaining({
-      status: "missing-adapter",
-      action: "await-adapter",
+      status: "unsupported",
+      action: "manual-review",
     })]);
   });
 
@@ -125,12 +153,133 @@ describe("profile rehydration plan", () => {
         status: "detected",
       }],
       skills: [],
+      environment: {
+        availableExecutables: [],
+        environmentVariables: [],
+        existingLocalPaths: [],
+      },
     });
 
     expect(plan.items).toEqual([expect.objectContaining({
       id: "notify",
       target: "codex",
-      status: "missing-external",
+      status: "externally-managed",
+    })]);
+  });
+
+  test("separates missing binaries, required secrets, and target configuration", () => {
+    const plan = buildRehydrationPlan({
+      profile: {
+        schemaVersion: 1,
+        name: "new-laptop",
+        artifacts: [],
+        capabilities: [{
+          id: "context7",
+          type: "mcp",
+          description: "Current documentation.",
+          ownership: "external",
+          portability: "reinstallable",
+          targets: ["claude", "codex"],
+        }, {
+          id: "coolify-api",
+          type: "tool",
+          description: "Deployment API.",
+          ownership: "adopted",
+          targets: ["codex"],
+          env: [{ name: "COOLIFY_TOKEN", required: true, secret: true }],
+        }],
+      },
+      capabilities: [],
+      skills: [],
+      environment: {
+        availableExecutables: [],
+        environmentVariables: [],
+        existingLocalPaths: [],
+      },
+    });
+
+    expect(plan.items).toContainEqual(expect.objectContaining({
+      id: "context7",
+      status: "missing-binary",
+      action: "acquire-binary",
+      blockers: expect.arrayContaining([
+        expect.objectContaining({ kind: "binary", name: "npx" }),
+        expect.objectContaining({ kind: "configuration", target: "claude" }),
+      ]),
+      recipe: expect.objectContaining({
+        id: "mcp-context7-v2.2.5",
+        evidence: { source: "verified-local-contract", verifiedAt: "2026-06-21" },
+      }),
+    }));
+    expect(plan.actions).toContainEqual(expect.objectContaining({
+      key: "acquire-binary:npx",
+      resources: [
+        { kind: "capability", id: "context7", target: "claude" },
+        { kind: "capability", id: "context7", target: "codex" },
+      ],
+      recipeIds: ["mcp-context7-v2.2.5"],
+    }));
+    expect(plan.items).toContainEqual(expect.objectContaining({
+      id: "coolify-api",
+      status: "requires-secret",
+      action: "provide-secret",
+      blockers: [expect.objectContaining({ kind: "environment", name: "COOLIFY_TOKEN", secret: true })],
+    }));
+  });
+
+  test("uses verified external-manager routes for known gentle-ai assets", () => {
+    const plan = buildRehydrationPlan({
+      profile: {
+        schemaVersion: 1,
+        name: "known-plumbing",
+        artifacts: [],
+        capabilities: [{
+          id: "sdd-apply",
+          type: "tool",
+          description: "SDD apply agent.",
+          ownership: "external",
+          targets: ["opencode"],
+        }],
+      },
+      capabilities: [],
+      skills: [],
+      environment: {
+        availableExecutables: [],
+        environmentVariables: [],
+        existingLocalPaths: [],
+      },
+    });
+
+    expect(plan.items).toEqual([expect.objectContaining({
+      id: "sdd-apply",
+      provider: undefined,
+      managerRoute: "gentle-ai",
+      status: "externally-managed",
+      blockers: [{ kind: "external-manager", provider: "gentle-ai" }],
+    })]);
+  });
+
+  test("keeps targetless resources visible as unscoped instead of silently dropping them", () => {
+    const plan = buildRehydrationPlan({
+      profile: {
+        schemaVersion: 1,
+        name: "unscoped-resource",
+        artifacts: [],
+        skills: [{ id: "manual-skill", ownership: "external" }],
+      },
+      capabilities: [],
+      skills: [],
+      environment: {
+        availableExecutables: [],
+        environmentVariables: [],
+        existingLocalPaths: [],
+      },
+    });
+
+    expect(plan.items).toEqual([expect.objectContaining({
+      id: "manual-skill",
+      target: "unscoped",
+      status: "externally-managed",
     })]);
   });
 
