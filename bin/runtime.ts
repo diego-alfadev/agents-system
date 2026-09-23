@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 
+import { Buffer } from "node:buffer";
 import {
   copyFile,
   cp,
@@ -13,6 +14,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parse as parseYAML, stringify as stringifyYAML } from "yaml";
+import { inspectManagedRegions, spliceGentlesmithBytes } from "../src/domain/managed-regions";
 
 export const PACKAGE_ROOT = resolve(import.meta.dir, "..");
 export const BLOCK_NAME = "gentlesmith";
@@ -244,12 +246,18 @@ export async function removeInstalledTarget(paths: RuntimePaths, name: string): 
 }
 
 export function hasManagedBlock(content: string): boolean {
-  return BLOCK_RE.test(content);
+  return inspectManagedRegions(content).classification === "gentlesmith-owned";
 }
 
 export function stripManagedBlock(content: string): string {
-  const stripped = content.replace(BLOCK_RE, "").replace(/^\n+/, "");
-  return stripped.trimEnd();
+  const source = Buffer.from(content, "utf8");
+  const result = spliceGentlesmithBytes(
+    source,
+    inspectManagedRegions(content),
+    new Uint8Array(),
+    "append",
+  );
+  return Buffer.from(result.bytes).toString("utf8");
 }
 
 async function readInstalledTargetMarkers(spec: TargetSpec): Promise<boolean> {
