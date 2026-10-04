@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
-import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -775,14 +776,27 @@ Advanced:
   gentlesmith init               deterministic runtime bootstrap
   gentlesmith migrate            import legacy local state
   gentlesmith update             update a git-clone install
-  gentlesmith --version          print installed gentlesmith version
+  gentlesmith --version [--json] print installed version or bounded package/entrypoint identity
 `);
 }
 
-async function printVersion(): Promise<void> {
+async function printVersion(json = false): Promise<void> {
   const raw = await readFile(join(PACKAGE_ROOT, "package.json"), "utf8");
-  const pkg = JSON.parse(raw) as { version?: unknown };
-  console.log(typeof pkg.version === "string" ? pkg.version : "unknown");
+  const pkg = JSON.parse(raw) as { name?: unknown; version?: unknown };
+  const version = typeof pkg.version === "string" ? pkg.version : "unknown";
+  if (!json) {
+    console.log(version);
+    return;
+  }
+  const entrypoint = await realpath(import.meta.path);
+  console.log(JSON.stringify({
+    name: typeof pkg.name === "string" ? pkg.name : "unknown",
+    version,
+    packageRoot: await realpath(PACKAGE_ROOT),
+    entrypoint,
+    entrypointSha256: createHash("sha256").update(await readFile(entrypoint)).digest("hex"),
+    sourceRevision: "unknown",
+  }, null, 2));
 }
 
 async function runMigrate(): Promise<void> {
@@ -816,7 +830,7 @@ async function main() {
     return;
   }
   if (command === "version" || command === "--version" || command === "-v") {
-    await printVersion();
+    await printVersion(rest.includes("--json"));
     return;
   }
   if (command === "init") {

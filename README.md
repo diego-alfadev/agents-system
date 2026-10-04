@@ -149,6 +149,8 @@ Preview / apply profile switch
 
 Development from a local checkout remains possible with `bun link`, but the normal beta install is the package above.
 
+Use `gentlesmith --version --json` to identify the package actually executing: package name/version, canonical package and entrypoint paths, and `entrypointSha256`. The hash fingerprints only that entrypoint, not the complete package or its dependencies; `sourceRevision: "unknown"` means no source revision is attested. Equal versions do not prove equal bytes. Use the same installation's `gentlesmith --help` for its command surface; full distributable parity requires a separately captured archive hash and payload comparison.
+
 ## 5-minute model
 
 - **Profile** — a named agent behavior, e.g. `debugger`.
