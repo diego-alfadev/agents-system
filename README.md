@@ -520,3 +520,7 @@ It does not edit unrelated gentle-ai blocks.
 ## Status
 
 Pre-release. No compatibility promises yet. The priority is product clarity and a clean forge-first runtime.
+
+## Import planning safety
+
+Import planning reads the selected source without creating a draft. Before creating the draft, the writer rechecks the source identity and content hash and refuses existing output files. This is create-only draft generation, not an atomic multi-file transaction.
