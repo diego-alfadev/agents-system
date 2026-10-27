@@ -523,4 +523,4 @@ Pre-release. No compatibility promises yet. The priority is product clarity and 
 
 ## Import planning safety
 
-Import planning reads the selected source without creating a draft. Before creating the draft, the writer rechecks the source identity and content hash and refuses existing output files. This is create-only draft generation, not an atomic multi-file transaction.
+Import planning reads the selected source without creating a draft. Before creating the draft, the writer rechecks the source identity and content hash, validates every planned output hash, and refuses existing output files. It captures validated output values before asynchronous checks so later caller edits cannot replace those bytes. This is create-only draft generation, not an atomic multi-file transaction.

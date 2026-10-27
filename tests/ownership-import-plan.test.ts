@@ -72,4 +72,30 @@ describe("ownership-aware import planning", () => {
     expect(await missing(plan.writePlan.writes[0]!.path)).toBe(true);
     expect(await readFile(late.path, "utf8")).toBe("foreign");
   });
+
+  test("changed planned output blocks before creating any output", async () => {
+    const { source, outDir } = await fixture();
+    const originalSource = await readFile(source, "utf8");
+    const plan = await planModularizeAgentsProfile({ sourcePath: source, outDir });
+    plan.writePlan.writes.at(-1)!.content += "\nChanged after planning.\n";
+
+    await expect(commitModularizedAgentsProfile(plan)).rejects.toThrow("Import plan content changed");
+    expect(await missing(outDir)).toBe(true);
+    expect(await readFile(source, "utf8")).toBe(originalSource);
+    expect(plan.result.wroteFiles).toBe(false);
+  });
+
+  test("commit uses validated output values across asynchronous checks", async () => {
+    const { source, outDir } = await fixture();
+    const plan = await planModularizeAgentsProfile({ sourcePath: source, outDir });
+    const last = plan.writePlan.writes.at(-1)!;
+    const expectedContent = last.content;
+
+    const committing = commitModularizedAgentsProfile(plan);
+    last.content += "\nChanged while committing.\n";
+    const result = await committing;
+
+    expect(result.wroteFiles).toBe(true);
+    expect(await readFile(last.path, "utf8")).toBe(expectedContent);
+  });
 });

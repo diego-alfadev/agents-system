@@ -131,8 +131,17 @@ export function planAssimilatedProfileBundle(
 export async function commitAssimilatedProfilePlan(
   plan: AssimilatedProfileWritePlan,
 ): Promise<void> {
+  const writes = plan.writes.map(({ path, content, sha256 }) => ({ path, content, sha256 }));
+  const rootDir = dirname(plan.bundle.manifestPath);
+  for (const write of writes) {
+    const actualHash = createHash("sha256").update(write.content).digest("hex");
+    if (actualHash !== write.sha256) {
+      throw new Error(`Import plan content changed after planning: ${write.path}`);
+    }
+  }
+
   if (plan.source) await verifyImportSourceSnapshot(plan.source);
-  const targets = plan.writes.map(({ path }) => path);
+  const targets = writes.map(({ path }) => path);
   const existing = [];
   for (const target of targets) {
     if (await pathExistsEvenDangling(target)) existing.push(target);
@@ -141,15 +150,14 @@ export async function commitAssimilatedProfilePlan(
     throw new Error(`Refusing to overwrite existing profile files: ${existing.join(", ")}`);
   }
 
-  const rootDir = dirname(plan.bundle.manifestPath);
   for (const target of targets) await assertNoSymlinkAncestors(rootDir, target);
 
   await mkdir(rootDir, { recursive: true });
-  for (const write of plan.writes) {
+  for (const write of writes) {
     await mkdir(dirname(write.path), { recursive: true });
   }
 
-  for (const write of plan.writes) {
+  for (const write of writes) {
     await writeFileNew(write.path, write.content);
   }
 }
