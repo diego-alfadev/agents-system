@@ -574,7 +574,7 @@ describe("AGENTS.md cataloging", () => {
 
 
 
-  test("keeps gentle-ai protocol blocks together before filtering transient-looking headings", () => {
+  test("excludes managed gentle-ai protocol blocks before filtering transient-looking headings", () => {
     const catalog = catalogAgentsMarkdown(`<!-- gentle-ai:engram-protocol -->
 ## Engram Persistent Memory — Protocol
 
@@ -592,12 +592,9 @@ Before ending, call mem_session_summary:
 Ship the previous sprint.
 `);
 
-    expect(catalog.artifacts.map((artifact) => artifact.frontmatter.name)).toEqual([
-      "engram-persistent-memory-protocol",
-    ]);
-    expect(catalog.artifacts[0].body).toContain("## Goal");
-    expect(catalog.artifacts[0].body).toContain("## Next Steps");
+    expect(catalog.artifacts).toEqual([]);
     expect(catalog.skipped).toEqual([
+      { title: "gentle-ai:engram-protocol", disposition: "exclude", reason: "managed gentle-ai region excluded from import" },
       {
         title: "Next Steps",
         disposition: "exclude",
@@ -758,7 +755,8 @@ describe("setup scan", () => {
       expect(byPath.get(join(home, ".claude", "CLAUDE.md"))?.kind).toBe("generated");
       expect(byPath.get(join(home, ".claude", "CLAUDE.md"))?.recommended).toBe(false);
       expect(byPath.get(join(home, ".claude", "CLAUDE.md"))?.sections.import).toBe(0);
-      expect(byPath.get(join(home, ".claude", "CLAUDE.md"))?.sections.review).toBe(2);
+      expect(byPath.get(join(home, ".claude", "CLAUDE.md"))?.sections.review).toBe(0);
+      expect(byPath.get(join(home, ".claude", "CLAUDE.md"))?.managedClassification).toBe("malformed");
       expect(byPath.get(join(cwd, "AGENTS.md"))?.kind).toBe("project-overlay");
       expect(result.warnings).toContain(`skipped duplicate source ${join(home, ".codex", "agents.md")}; same content as ${join(home, ".codex", "AGENTS.md")}`);
       expect(result.capabilities).toContainEqual(expect.objectContaining({ target: "claude", kind: "hook", id: "UserPromptSubmit" }));
@@ -921,7 +919,7 @@ describe("import command", () => {
     const originalHome = process.env.HOME;
 
     await mkdir(cwd, { recursive: true });
-    await Bun.write(source, "<!-- gentle-ai-overlay:gentlesmith -->\n\n## Rules\n\nRendered output.\n");
+    await Bun.write(source, "<!-- gentle-ai-overlay:gentlesmith -->\n\n## Rules\n\nRendered output.\n<!-- /gentle-ai-overlay:gentlesmith -->\n\n## Rules\n\nHuman remainder.\n");
 
     try {
       process.env.HOME = home;

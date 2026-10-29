@@ -524,3 +524,5 @@ Pre-release. No compatibility promises yet. The priority is product clarity and 
 ## Import planning safety
 
 Import planning reads the selected source without creating a draft. Before creating the draft, the writer rechecks the source identity and content hash, validates every planned output hash, and refuses existing output files. It captures validated output values before asynchronous checks so later caller edits cannot replace those bytes. This is create-only draft generation, not an atomic multi-file transaction.
+
+Managed-region import uses the shared marker parser: recognized Gentle AI, Gentlesmith and Synaptic blocks are excluded from the draft, while surrounding human content and unknown markers are preserved. Exclusions are reported; the source is never edited. Malformed managed markers block draft creation even with `--force`. Scan reports their classification without recommending them. `--force` does not turn managed blocks back into source content; it grants no permission to remove them from the original file.
