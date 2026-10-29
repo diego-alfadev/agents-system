@@ -1,11 +1,16 @@
 #!/usr/bin/env bun
 
-import { join } from "node:path";
-import { assertImportableSource } from "../src/application/import-source";
-import { modularizeAgentsProfile, type ModularizeAgentsResult } from "../src/application/modularize-agents";
+import { dirname, join } from "node:path";
+import { inspectImportableSource } from "../src/application/import-source";
+import {
+  commitModularizedAgentsProfile,
+  planModularizeAgentsProfile,
+  type ModularizeAgentsResult,
+} from "../src/application/modularize-agents";
 import { scanAgentSetup, type CapabilityCandidate } from "../src/application/scan-setup";
+import { authorizeImportOwnershipOverride } from "../src/adapters/file-ownership-audit";
 import type { ProfileCapabilityRef } from "../src/domain/profile";
-import { resolveUserPath } from "./runtime";
+import { resolveRuntimePaths, resolveUserPath } from "./runtime";
 
 interface ImportArgs {
   name?: string;
@@ -14,6 +19,8 @@ interface ImportArgs {
   target?: string;
   dryRun: boolean;
   force: boolean;
+  ownershipOverride?: string;
+  overrideReason?: string;
   json: boolean;
 }
 
@@ -23,19 +30,59 @@ export async function runImport(args = process.argv.slice(3)): Promise<void> {
   const explicitSourcePath = parsed.source ? resolveUserPath(parsed.source) : undefined;
   const scan = await scanAgentSetup({ extraPaths: explicitSourcePath ? [explicitSourcePath] : [] });
   const sourcePath = explicitSourcePath ?? recommendedSourcePath(scan);
-  await assertImportableSource({ scan, sourcePath, force: parsed.force });
   const outDir = resolveUserPath(parsed.out ?? `.gentlesmith-v1-draft-${slugify(profileName)}`);
   const targetName = parsed.target;
   const capabilities = targetName ? profileCapabilitiesForTarget(scan.capabilities, targetName) : [];
 
-  const result = await modularizeAgentsProfile({
+  const source = await inspectImportableSource({ scan, sourcePath });
+  if (parsed.force) {
+    throw new Error("--force cannot bypass import ownership. Use the claim-bound audited override shown by the command.");
+  }
+  const plan = await planModularizeAgentsProfile({
     sourcePath,
     outDir,
     profileName: slugify(profileName),
     targetName,
     capabilities,
-    dryRun: parsed.dryRun,
   });
+  const plannedSource = plan.writePlan.source;
+  if (!plannedSource || plannedSource.path !== source.snapshot.path
+    || plannedSource.sha256 !== source.snapshot.sha256
+    || plannedSource.identityKey !== source.snapshot.identityKey) {
+    throw new Error(`Import source changed between inspection and planning: ${sourcePath}`);
+  }
+  const hasOverride = Boolean(parsed.ownershipOverride || parsed.overrideReason);
+  if (source.disposition === "safe" && hasOverride) {
+    throw new Error("Ownership override was supplied for a source that does not require one.");
+  }
+  let receiptPath: string | undefined;
+  if (source.disposition !== "safe") {
+    if (!parsed.ownershipOverride || !parsed.overrideReason) {
+      throw new Error([
+        source.disposition === "generated"
+          ? `Refusing to import generated agent output: ${sourcePath}`
+          : `Refusing to import foreign-only managed agent output: ${sourcePath}`,
+        "Review it, then rerun with:",
+        `  --ownership-override ${source.claim!.claimId}@${source.snapshot.sha256}`,
+        "  --override-reason \"why this generated source should be assimilated\"",
+      ].join("\n"));
+    }
+    const paths = resolveRuntimePaths();
+    const authorization = await authorizeImportOwnershipOverride({
+      token: parsed.ownershipOverride,
+      reason: parsed.overrideReason,
+      claim: source.claim!,
+      source: source.snapshot,
+      auditRoot: join(paths.runtimeHome, "audit", "ownership-overrides"),
+      trustedRoot: dirname(paths.runtimeHome),
+      persist: !parsed.dryRun,
+    });
+    receiptPath = authorization.path;
+  }
+  const committed = parsed.dryRun ? plan.result : await commitModularizedAgentsProfile(plan);
+  const result = receiptPath
+    ? { ...committed, warnings: [...committed.warnings, `Ownership override receipt: ${receiptPath}`] }
+    : committed;
 
   if (parsed.json) {
     console.log(JSON.stringify(importSummary(result), null, 2));
@@ -53,6 +100,8 @@ function parseImportArgs(args: string[]): ImportArgs {
     target: readFlag(args, "--target"),
     dryRun: args.includes("--dry-run"),
     force: args.includes("--force"),
+    ownershipOverride: readOverrideFlag(args, "--ownership-override"),
+    overrideReason: readOverrideFlag(args, "--override-reason"),
     json: args.includes("--json"),
   };
 }
@@ -169,4 +218,14 @@ function slugify(value: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "") || "jarvis";
+}
+
+function readOverrideFlag(args: string[], flag: string): string | undefined {
+  const matches = args.flatMap((arg, index) => arg === flag || arg.startsWith(`${flag}=`) ? [index] : []);
+  if (matches.length === 0) return undefined;
+  if (matches.length > 1) throw new Error(`${flag} must be supplied only once.`);
+  const index = matches[0]!;
+  const value = args[index] === flag ? args[index + 1] : args[index]!.slice(flag.length + 1);
+  if (!value || value.startsWith("--")) throw new Error(`${flag} requires a value.`);
+  return value;
 }

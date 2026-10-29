@@ -488,6 +488,7 @@ function invokeSkillsBridge(skills: string[], options: { apply: boolean; install
 }
 
 async function runSync(rawArgs: string[], legacyCompat = false) {
+  rejectOwnershipOverride(rawArgs);
   await ensureRuntimeState(PATHS);
 
   const args = [...rawArgs];
@@ -581,6 +582,7 @@ async function persistApplyPreview(item: ApplyPlan): Promise<void> {
 }
 
 async function runApply(rawArgs: string[]): Promise<void> {
+  rejectOwnershipOverride(rawArgs);
   await ensureRuntimeState(PATHS);
   const args = parseApplyArgs(rawArgs);
   if (!args.profileName) {
@@ -761,6 +763,10 @@ Primary:
   gentlesmith coach rollback     preview/apply a verified migration rollback
   gentlesmith engine status      show the configured assistant engine/model
   gentlesmith import [name]      create a draft from the safest scanned source
+    --ownership-override <claim-id>@<sha256> --override-reason <reason>
+                                explicit audited exception for generated sources
+    --dry-run                   preview without a draft or audit receipt
+    --force                     rejected; does not bypass import ownership
   gentlesmith browse             guided cockpit for forge/review/export/apply
 
 Advanced:
@@ -928,3 +934,9 @@ main().catch((err) => {
   console.error("ERROR:", err instanceof Error ? err.message : String(err));
   process.exit(1);
 });
+
+function rejectOwnershipOverride(args: string[]): void {
+  if (args.some((arg) => ["--ownership-override", "--override-reason"].some((flag) => arg === flag || arg.startsWith(`${flag}=`)))) {
+    throw new Error("--ownership-override/--override-reason cannot bypass sync/apply ownership; only import supports an audited override.");
+  }
+}

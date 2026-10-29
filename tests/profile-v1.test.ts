@@ -910,7 +910,7 @@ describe("Profile v1 application use cases", () => {
 
 
 describe("import command", () => {
-  test("refuses generated agent output as an import source unless forced", async () => {
+  test("refuses generated agent output and unaudited force imports", async () => {
     const root = await mkdtemp(join(tmpdir(), "gentlesmith-import-generated-"));
     const home = join(root, "home");
     const cwd = join(root, "workspace");
@@ -928,13 +928,13 @@ describe("import command", () => {
       try {
         await expect(withMutedConsole(() => runImport(["jarvis", "--source", source, "--out", outDir])))
           .rejects.toThrow("Refusing to import generated agent output");
-        await withMutedConsole(() => runImport(["jarvis", "--source", source, "--out", outDir, "--force"]));
+        await expect(withMutedConsole(() => runImport(["jarvis", "--source", source, "--out", outDir, "--force"])))
+          .rejects.toThrow("--force cannot bypass import ownership");
       } finally {
         process.chdir(previousCwd);
       }
 
-      const manifest = await readFile(join(outDir, "gentlesmith.profile.yaml"), "utf8");
-      expect(manifest).toContain("name: jarvis");
+      await expect(readFile(join(outDir, "gentlesmith.profile.yaml"), "utf8")).rejects.toThrow();
     } finally {
       if (originalHome === undefined) delete process.env.HOME;
       else process.env.HOME = originalHome;
