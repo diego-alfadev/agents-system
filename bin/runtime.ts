@@ -236,9 +236,25 @@ export async function loadInstalledTarget(paths: RuntimePaths, name: string): Pr
   return { name, spec: await loadYAML<TargetSpec>(path), path };
 }
 
+/** Render a review-only action bound to the same runtime root. */
+export function targetRegistrationReviewCommand(paths: RuntimePaths, name: string): string {
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  return `GENTLESMITH_HOME=${quote(paths.runtimeHome)} gentlesmith target adopt ${quote(name)}`;
+}
+
 /** Only explicit new-resource creation registers prospective binding authority. */
 export async function createInstalledTarget(paths: RuntimePaths, name: string, spec: TargetSpec): Promise<void> {
-  await createTargetDefinition(paths.runtimeHome, name, Buffer.from(stringifyYAML(spec), "utf8"));
+  try {
+    await createTargetDefinition(paths.runtimeHome, name, Buffer.from(stringifyYAML(spec), "utf8"));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error([
+      message,
+      "Target creation did not finish successfully. If the definition exists, review it before recovery.",
+      "It will not be deleted or adopted automatically.",
+      `Review registration: ${targetRegistrationReviewCommand(paths, name)}`,
+    ].join("\n"), { cause: error });
+  }
 }
 
 export async function saveInstalledTarget(paths: RuntimePaths, name: string, spec: TargetSpec): Promise<void> {

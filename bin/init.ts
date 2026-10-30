@@ -20,10 +20,13 @@ import {
   markRuntimeInitialized,
   resolveRuntimePaths,
   createInstalledTarget,
+  targetRegistrationReviewCommand,
   writeRuntimeFile,
   type RuntimePaths,
 } from "./runtime";
 import { discoverRuntime, summarizeDiscovery, writeDiscoverySnapshot, type DiscoverySnapshot } from "./discovery";
+
+import { readTargetRegistration } from "../src/application/target-registration";
 
 const PATHS = resolveRuntimePaths();
 
@@ -65,6 +68,21 @@ export async function runWizard(): Promise<void> {
     for (const target of result.installedTargets) console.log(`  - ${target}`);
   } else {
     console.log("Installed targets: no changes");
+  }
+
+  const unregistered: string[] = [];
+  for (const target of await listInstalledTargets(PATHS)) {
+    if (result.snapshot.recommendations.targets.includes(target.name)
+      && !await readTargetRegistration(PATHS.runtimeHome, target.name)) {
+      unregistered.push(target.name);
+    }
+  }
+  if (unregistered.length > 0) {
+    console.log("\nPreserved targets requiring registration:");
+    for (const name of unregistered) {
+      console.log(`  - ${name}: not adopted automatically`);
+      console.log(`    Review registration: ${targetRegistrationReviewCommand(PATHS, name)}`);
+    }
   }
 
   console.log("\nDiscovery:");

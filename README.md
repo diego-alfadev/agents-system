@@ -532,3 +532,13 @@ Generated sources require the exact `--ownership-override <claim-id>@<sha256>` r
 ## Target registration
 
 New target definitions created by `target add` or `init` receive resource-scoped registration. Existing definitions are preserved byte-for-byte and are not silently registered. Use `gentlesmith target adopt <name>` to review the exact definition and the returned hash-bound apply action; adoption records permission for future profile-scalar binding only, without editing target YAML or agent instructions. The returned `target adopt-rollback` action previews and restores the prior registration. Source drift, substituted resources and ambiguous confirmation flags are refused. Local integrity seals are not signatures, historical ownership proof, or protection against another process running as the same user.
+
+### Interrupted target creation
+
+An interrupted creation can leave a definition without registration. This does not grant deployment authority.
+
+- Creation errors retain the original cause and show a runtime-bound `target adopt` review command.
+- Retrying `target add` or `init` preserves the definition and reports missing registration; it does not adopt it silently.
+- Review the adoption preview, then explicitly confirm its hash. Registration recovery does not rewrite target YAML or agent instructions.
+
+Registered targets retain the normal retry behavior. Creation is not an atomic multi-file transaction.

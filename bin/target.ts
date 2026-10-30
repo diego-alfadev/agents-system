@@ -16,6 +16,7 @@ import {
   resolveUserPath,
   saveInstalledTarget,
   createInstalledTarget,
+  targetRegistrationReviewCommand,
   stripManagedBlock,
   ensureRuntimeState,
   removeInstalledTarget,
@@ -23,7 +24,7 @@ import {
 } from "./runtime";
 import { purgeOpenCodeGentlesmithAgents } from "./opencode";
 
-import { applyTargetAdoption, previewTargetAdoption, rollbackTargetAdoption } from "../src/application/target-registration";
+import { applyTargetAdoption, previewTargetAdoption, rollbackTargetAdoption, readTargetRegistration } from "../src/application/target-registration";
 
 function usage(): never {
   console.log("Usage:");
@@ -73,6 +74,12 @@ async function addTarget(templateName?: string): Promise<void> {
 
   const installed = await loadInstalledTarget(paths, templateName);
   if (installed) {
+    if (!await readTargetRegistration(paths.runtimeHome, templateName)) {
+      console.log(`Target already installed but not registered: ${templateName}`);
+      console.log("Definition preserved; adoption requires explicit review.");
+      console.log(`Review registration: ${targetRegistrationReviewCommand(paths, templateName)}`);
+      return;
+    }
     console.log(`Target already installed: ${templateName}`);
     return;
   }
