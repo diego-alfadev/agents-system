@@ -19,7 +19,7 @@ import {
   listTargetTemplates,
   markRuntimeInitialized,
   resolveRuntimePaths,
-  saveInstalledTarget,
+  createInstalledTarget,
   writeRuntimeFile,
   type RuntimePaths,
 } from "./runtime";
@@ -116,17 +116,10 @@ async function ensureRecommendedTargets(
     const current = installed.get(targetName);
     const templateSpec = await cloneTemplateTarget(paths, targetName);
 
-    if (current) {
-      await saveInstalledTarget(paths, targetName, {
-        ...current.spec,
-        sourceTemplate: current.spec.sourceTemplate ?? templateSpec.sourceTemplate ?? targetName,
-        profile: current.spec.profile || profileName,
-        enabled: current.spec.enabled ?? templateSpec.enabled ?? true,
-      });
-      continue;
-    }
+    // Existing target bytes are user state: never rewrite or silently register them.
+    if (current) continue;
 
-    await saveInstalledTarget(paths, targetName, { ...templateSpec, profile: profileName });
+    await createInstalledTarget(paths, targetName, { ...templateSpec, profile: profileName });
     added.push(targetName);
   }
 

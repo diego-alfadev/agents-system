@@ -15,12 +15,15 @@ import {
   resolveRuntimePaths,
   resolveUserPath,
   saveInstalledTarget,
+  createInstalledTarget,
   stripManagedBlock,
   ensureRuntimeState,
   removeInstalledTarget,
   type TargetSpec,
 } from "./runtime";
 import { purgeOpenCodeGentlesmithAgents } from "./opencode";
+
+import { applyTargetAdoption, previewTargetAdoption, rollbackTargetAdoption } from "../src/application/target-registration";
 
 function usage(): never {
   console.log("Usage:");
@@ -30,6 +33,8 @@ function usage(): never {
   console.log("  gentlesmith target enable <name>");
   console.log("  gentlesmith target disable <name>");
   console.log("  gentlesmith target remove <name>");
+  console.log("  gentlesmith target adopt <installed-name> [--confirm-preview-hash <sha256> --apply]");
+  console.log("  gentlesmith target adopt-rollback <installed-name> --confirm-preview-hash <sha256> [--apply]");
   console.log("  gentlesmith target purge <name>");
   process.exit(1);
 }
@@ -73,7 +78,7 @@ async function addTarget(templateName?: string): Promise<void> {
   }
 
   const spec = await cloneTemplateTarget(paths, templateName);
-  await saveInstalledTarget(paths, templateName, spec);
+  await createInstalledTarget(paths, templateName, spec);
   console.log(`Installed target: ${templateName}`);
 }
 
@@ -177,9 +182,64 @@ async function purgeTarget(name?: string): Promise<void> {
   console.log(`Purged rendered output for target: ${name}`);
 }
 
+function shellQuote(value: string): string { return `'${value.replaceAll("'", "'\\''")}'`; }
+
+async function adopt(args: string[], rollback: boolean): Promise<void> {
+  const [name, ...flags] = args;
+  if (!name || name.startsWith("--")) throw new Error("target adoption requires an installed target name.");
+  let hash: string | undefined;
+  let apply = false;
+  for (let i = 0; i < flags.length; i++) {
+    if (flags[i] === "--apply" && !apply) { apply = true; continue; }
+    if (flags[i] === "--confirm-preview-hash" && hash === undefined && flags[i + 1] && !flags[i + 1].startsWith("--")) {
+      hash = flags[++i]; continue;
+    }
+    throw new Error("Unknown or ambiguous target adoption flags.");
+  }
+  if ((apply || rollback) && !hash) throw new Error("Explicit --confirm-preview-hash confirmation is required.");
+  if (!apply && !rollback && hash) throw new Error("Use --apply with confirmation or preview without confirmation.");
+  const { runtimeHome } = resolveRuntimePaths();
+  const replay = `GENTLESMITH_HOME=${shellQuote(runtimeHome)} gentlesmith target`;
+  if (rollback) {
+    const result = await rollbackTargetAdoption(runtimeHome, name, hash!, apply);
+    console.log(`${apply ? "Rollback applied" : "Rollback preview"}: ${result.recordPath}`);
+    console.log("Restores only the prior target registration; target YAML and agent files are unchanged.");
+    if (!apply) console.log(`Apply after review: ${replay} adopt-rollback ${shellQuote(name)} --confirm-preview-hash ${hash} --apply`);
+  } else if (apply) {
+    const result = await applyTargetAdoption(runtimeHome, name, hash!);
+    console.log(`Target adoption ${result.changed ? "recorded" : "already recorded"}: ${name}`);
+    console.log(`Backup: ${result.backupPath}`);
+    console.log(`Receipt: ${result.receiptPath}`);
+    console.log(`Rollback preview: ${replay} adopt-rollback ${shellQuote(name)} --confirm-preview-hash ${hash}`);
+  } else {
+    const p = await previewTargetAdoption(runtimeHome, name);
+    console.log(`Adopt installed target: ${name}`);
+    console.log(`Runtime root: ${p.resource.root.path} (device=${p.resource.root.dev}, inode=${p.resource.root.ino})`);
+    console.log(`Canonical resource: ${p.resource.canonicalPath} (device=${p.resource.dev}, inode=${p.resource.ino})`);
+    console.log(`Source SHA-256: ${p.resource.sha256}`);
+    console.log("Effect: register this exact target definition for future profile scalar only binding.");
+    console.log("Record-only adoption does not edit agent instruction files or target YAML; no other target or root is authorized.");
+    console.log("Local integrity checks are not historical ownership proof or protection against another process running as you.");
+    console.log(`Exact target definition bytes (base64, ${p.resource.byteLength} bytes): ${p.sourceBase64}`);
+    console.log(`Exact UTF-8 text (JSON escaped): ${JSON.stringify(Buffer.from(p.sourceBase64, "base64").toString("utf8"))}`);
+    console.log(`Preview: ${p.previewPath}`);
+    console.log(`Preview SHA-256: ${p.previewHash}`);
+    console.log(`Apply after review: ${replay} adopt ${shellQuote(name)} --confirm-preview-hash ${p.previewHash} --apply`);
+  }
+}
+
 export async function runTarget(args: string[]): Promise<void> {
+  if (!["adopt", "adopt-rollback"].includes(args[0] ?? "") && args.some(arg => arg === "--confirm-preview-hash" || arg.startsWith("--confirm-preview-hash="))) {
+    throw new Error("Adoption confirmation is only supported by target adopt/adopt-rollback.");
+  }
   const [subcommand, name, value] = args;
   switch (subcommand) {
+    case "adopt":
+      await adopt(args.slice(1), false);
+      return;
+    case "adopt-rollback":
+      await adopt(args.slice(1), true);
+      return;
     case "list":
       await listTargets();
       return;

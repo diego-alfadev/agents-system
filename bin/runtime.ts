@@ -16,6 +16,8 @@ import { dirname, join, resolve } from "node:path";
 import { parse as parseYAML, stringify as stringifyYAML } from "yaml";
 import { inspectManagedRegions, spliceGentlesmithBytes } from "../src/domain/managed-regions";
 
+import { createTargetDefinition } from "../src/application/target-registration";
+
 export const PACKAGE_ROOT = resolve(import.meta.dir, "..");
 export const BLOCK_NAME = "gentlesmith";
 export const BLOCK_START = `<!-- gentle-ai-overlay:${BLOCK_NAME} -->`;
@@ -232,6 +234,11 @@ export async function loadInstalledTarget(paths: RuntimePaths, name: string): Pr
   const path = join(paths.installedTargetsDir, `${name}.yaml`);
   if (!existsSync(path)) return null;
   return { name, spec: await loadYAML<TargetSpec>(path), path };
+}
+
+/** Only explicit new-resource creation registers prospective binding authority. */
+export async function createInstalledTarget(paths: RuntimePaths, name: string, spec: TargetSpec): Promise<void> {
+  await createTargetDefinition(paths.runtimeHome, name, Buffer.from(stringifyYAML(spec), "utf8"));
 }
 
 export async function saveInstalledTarget(paths: RuntimePaths, name: string, spec: TargetSpec): Promise<void> {

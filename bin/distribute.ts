@@ -770,6 +770,12 @@ Primary:
   gentlesmith browse             guided cockpit for forge/review/export/apply
 
 Advanced:
+  gentlesmith target adopt <name>
+                                preview registration of an existing definition
+    --confirm-preview-hash <sha256> --apply
+                                record only this exact reviewed definition
+  gentlesmith target adopt-rollback <name> --confirm-preview-hash <sha256> [--apply]
+                                preview/restore prior registration, not target YAML
   gentlesmith forge --blank      blank canvas profile draft
   gentlesmith forge --custom     choose preset/fragments before handoff
   gentlesmith forge --quick      skip interview for scripts/power users
