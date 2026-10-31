@@ -86,8 +86,8 @@ export async function runPatch(args: string[]): Promise<void> {
   console.log(`  1. Give ${join(outDir, "handoff.md")} to your agent.`);
   console.log(`  2. Let it write runtime-local fragments/profile changes.`);
   console.log(`  3. Review: gentlesmith export --profile ${reviewProfile}`);
-  console.log(`  4. Preview: gentlesmith apply ${reviewProfile.replace(/^local-/, "")}`);
-  console.log(`  5. Apply:  gentlesmith apply ${reviewProfile.replace(/^local-/, "")} --apply`);
+  console.log("  4. This legacy profile patch is review-only in the beta; create a Profile v1 manifest before deployment.");
+  console.log("  5. For managed-block/prepend targets, use `gentlesmith v1 preview --json` and its hash-bound nextAction.");
 }
 
 function parseArgs(args: string[]): PatchArgs {

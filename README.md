@@ -542,3 +542,29 @@ An interrupted creation can leave a definition without registration. This does n
 - Review the adoption preview, then explicitly confirm its hash. Registration recovery does not rewrite target YAML or agent instructions.
 
 Registered targets retain the normal retry behavior. Creation is not an atomic multi-file transaction.
+
+## Preview-linked target lifecycle
+
+For an **installed, enabled managed-block/prepend target**, use the preview-linked apply path rather than rebinding the target manually:
+
+```bash
+gentlesmith v1 preview --profile .gentlesmith-v1-draft/gentlesmith.profile.yaml --target codex --json
+gentlesmith v1 apply --profile .gentlesmith-v1-draft/gentlesmith.profile.yaml --target codex --preview-hash <hash-from-preview> --apply
+```
+
+Preview is read-only. The hash binds the manifest, referenced artifact bytes, installed target definition, destination bytes or absence, and intended output. Apply rechecks ownership and those inputs, then backs up the target and destination before atomically replacing each file. It revalidates source, target, and destination immediately before each rename and checks its writes afterward. This is **not** a two-file atomic filesystem operation or a filesystem compare-and-swap against non-cooperating writers: another process can still change a file between the final check and rename. Do not run other writers against these files concurrently.
+
+If the second step fails, Gentlesmith independently attempts to compensate both resources. After a crash or incomplete compensation, it retains a sealed transaction journal and exact backups under `$GENTLESMITH_HOME/transactions/profile-v1/<target>/` and refuses another apply for that target. Inspect the files, then run `gentlesmith v1 recover --target <target> --apply`. Recovery verifies the journal/backup hashes and current regular-file identities, restores only resources still matching the transaction's intended bytes or their original bytes, and leaves third-party changes untouched. It retains evidence and fails if verification or any restoration fails; resolve those changes manually before retrying recovery. After recovery, preview again for a new hash.
+
+### Undo one completed deployment
+
+Select the original completed apply's preview hash explicitly; undo never chooses the latest transaction:
+
+```bash
+gentlesmith v1 undo codex --transaction <original-preview-hash> --json
+gentlesmith v1 undo codex --transaction <original-preview-hash> --apply --expect-undo-sha <undo-hash-from-preview> --json
+```
+
+The distinct persisted undo preview binds that transaction, verified backups, current identities/registration and fresh manager evidence. This beta supports the existing managed-block/prepend adapters at recognized global or current-workspace instruction paths. Undo restores exact prior destination bytes/mode (or removes only the verified transaction-created destination when originally absent), exact prior target YAML bytes and registration for the proved restored inode. It does not grant general rewrite or external deletion permission. Sources, canonical parents, bytes, inodes, registration and manager evidence are rechecked under the shared lock and at the destination write boundary.
+
+Backups and forward/undo receipts remain under `transactions/profile-v1/completed/<target>-<original-preview-hash>/`. Repeating the exact undo validates the restored state before reporting unchanged; the old forward apply receipt cannot replay afterward. Drift, tampering, unsupported paths and incomplete undo fail closed. An interrupted completed undo retains evidence for inspection and has no automatic resume in this beta; `v1 recover` is only for interrupted forward apply. Coach rollback remains a separate flow. As with forward apply, do not run non-cooperating writers concurrently: final-check-to-rename/unlink is not a filesystem compare-and-swap.

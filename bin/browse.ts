@@ -546,7 +546,7 @@ async function editProfile() {
 
   profileDoc.include = selected;
   await writeFile(profilePath, stringifyYAML(profileDoc), "utf8");
-  console.log(`\n  ${c.green("✓")} Saved. Run ${c.cyan("gentlesmith sync --apply")} to render.\n`);
+  console.log(`\n  ${c.green("✓")} Saved. Export a Profile v1 manifest, then use ${c.cyan("gentlesmith v1 preview")} for a supported target.\n`);
   await pause();
 }
 
@@ -590,7 +590,7 @@ async function createProfile() {
 
   await writeFile(filePath, stringifyYAML(profile), "utf8");
   console.log(`\n  ${c.green("✓")} Created ${c.cyan(fileName)} with ${selected.length} fragments.`);
-  console.log(`  Run ${c.cyan("gentlesmith sync --apply")} to render.\n`);
+  console.log(`  Export a Profile v1 manifest, then use ${c.cyan("gentlesmith v1 preview")} for a supported target.\n`);
   await pause();
 }
 
@@ -719,52 +719,6 @@ async function dryRun() {
   banner("Dry-run");
   runGentlesmith(["sync"]);
   console.log("");
-  await pause();
-}
-
-async function applyNow() {
-  banner("Apply Current Bindings");
-  const ok = await confirm({ message: "Write current target bindings to agent config files?", default: true });
-  if (!ok) return;
-  if (runGentlesmith(["sync", "--apply"])) console.log(`\n  ${c.green("✓")} Done.\n`);
-  await pause();
-}
-
-async function applyProfile() {
-  banner("Apply / Switch Profile");
-  const profiles = await loadProfiles();
-  if (profiles.length === 0) {
-    console.log("  No profiles found. Run forge first.\n");
-    await pause();
-    return;
-  }
-
-  const profileName = await select({
-    message: "Profile to apply:",
-    choices: profiles.map((profile) => ({
-      name: `${profile.name}${profile.isLocal ? c.yellow(" (local)") : c.dim(" (bundled)")}  ${c.dim(`${profile.include.length} fragments`)}`,
-      value: profile.name,
-    })),
-  });
-
-  banner(`Apply: ${profileName}`);
-  console.log(`  Previewing switch to ${c.cyan(profileName)}...\n`);
-  const previewOk = runGentlesmith(["apply", profileName]);
-  if (!previewOk) {
-    await pause();
-    return;
-  }
-
-  const ok = await confirm({ message: `Apply ${profileName} now?`, default: false });
-  if (!ok) {
-    console.log(`\n  ${c.dim("No changes written.")}\n`);
-    await pause();
-    return;
-  }
-
-  if (runGentlesmith(["apply", profileName, "--apply"])) {
-    console.log(`\n  ${c.green("✓")} Applied ${c.cyan(profileName)}.\n`);
-  }
   await pause();
 }
 
@@ -1375,7 +1329,6 @@ export async function runBrowse(): Promise<void> {
           { name: `${c.green("Scan/import")} personal agent instructions`, value: "modularize-agents" },
           { name: `${c.green("Improve")} profile`, value: "improve" },
           { name: `${c.green("Align")} agent setup`, value: "align-agent-setup" },
-          { name: `${c.green("Apply")} profile switch`, value: "apply-profile" },
           { name: `${c.green("Review")} export/profile`, value: "export-profile" },
           { name: `${c.yellow("Open")} latest handoff bundle`, value: "bundle" },
           { name: `${c.dim("Advanced")} patch from skill / idea`, value: "patch" },
@@ -1393,7 +1346,6 @@ export async function runBrowse(): Promise<void> {
           { name: `${c.green("+")} Advanced: new local fragment`, value: "scaffold" },
           new Separator(c.dim("── render ──")),
           { name: `${c.yellow("▶")} Advanced: dry-run low-level sync`, value: "dryrun" },
-          { name: `${c.magenta("▶")} Advanced: apply current bindings`, value: "apply" },
           new Separator(""),
           { name: `${c.dim("exit")}`, value: "exit" },
         ],
@@ -1410,7 +1362,6 @@ export async function runBrowse(): Promise<void> {
         case "modularize-agents": await modularizeAgentsProfile(); break;
         case "improve": await improveProfile(); break;
         case "align-agent-setup": await alignAgentSetup(); break;
-        case "apply-profile": await applyProfile(); break;
         case "export-profile": await exportProfile(); break;
         case "patch": await patchProfile(); break;
         case "bundle": await reviewPendingBundle(); break;
@@ -1424,7 +1375,6 @@ export async function runBrowse(): Promise<void> {
         case "create": await createProfile(); break;
         case "scaffold": await scaffoldFragment(); break;
         case "dryrun": await dryRun(); break;
-        case "apply": await applyNow(); break;
         case "exit": clear(); return;
       }
     } catch (err) {

@@ -119,13 +119,14 @@ async function store(home: string) {
   for (const child of ["records", "previews", "receipts", "backups", "rollbacks"]) await privateDirectory(join(base, child));
   return base;
 }
-async function locked<T>(home: string, action: (base: string) => Promise<T>): Promise<T> {
+type TransactionLock = { targetName: string; lockToken: string };
+async function locked<T>(home: string, action: (base: string) => Promise<T>, transaction?: TransactionLock): Promise<T> {
   const identity = await directory(resolve(home));
   const base = await store(home);
   const lockPath = join(base, ".lock");
   const fd = await open(lockPath, "wx", 0o600).catch(() => { throw new Error("Target authority is locked; inspect retained lock before retrying."); });
   try {
-    await fd.writeFile(`${process.pid}\n`); await fd.sync();
+    await fd.writeFile(transaction ? JSON.stringify({ version: 1, kind: "profile-v1", ownerPid: process.pid, ...transaction }) + "\n" : `${process.pid}\n`); await fd.sync();
     if (!same(identity, await directory(resolve(home)))) throw new Error("Runtime root drift before lock.");
     return await action(base);
   } finally { await fd.close(); await rm(lockPath); await syncDirectory(base); }
@@ -350,8 +351,8 @@ export async function readTargetRegistration(home: string, name: string): Promis
 
 
 /** Shares the adoption lock. A lock is serialization, never authorization. */
-export async function withTargetRegistrationLock<T>(home: string, action: () => Promise<T>): Promise<T> {
-  return locked(home, action);
+export async function withTargetRegistrationLock<T>(home: string, action: () => Promise<T>, transaction?: TransactionLock): Promise<T> {
+  return locked(home, action, transaction);
 }
 
 async function validateRegistrationEvidence(base: string, home: string, name: string, bytes: Buffer, depth = 0): Promise<Registration> {
@@ -416,12 +417,15 @@ export async function transitionTargetRegistration(args: {
 }
 
 /** Explicit crash recovery only; ordinary apply never removes a retained lock. */
-export async function withTargetRegistrationRecoveryLock<T>(home: string, ownerPid: number, action: () => Promise<T>): Promise<T> {
+export async function withTargetRegistrationRecoveryLock<T>(home: string, ownerPid: number, action: () => Promise<T>, transaction?: TransactionLock): Promise<T> {
   const root = await directory(resolve(home));
   const path = join(root.path, ".target-authority", ".lock");
   const lock = await snapshotRegular(path, true);
   if (lock.exists) {
-    const pid = Number(lock.bytes.toString().trim());
+    const pid = transaction ? ownerPid : Number(lock.bytes.toString().trim());
+    if (transaction && !same(JSON.parse(lock.bytes.toString()), { version: 1, kind: "profile-v1", ownerPid, ...transaction })) {
+      throw new Error("Retained target authority lock does not match this transaction token.");
+    }
     if (!Number.isInteger(pid) || pid <= 0 || pid !== ownerPid) throw new Error("Retained target authority lock does not belong to this transaction; inspect it before recovery.");
     try { process.kill(pid, 0); throw new Error("Target authority lock owner is still running."); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }

@@ -1,28 +1,18 @@
 #!/usr/bin/env bun
 
-import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { loadProfileManifest } from "../src/domain/profile";
 import {
-  BLOCK_RE,
-  FRAGMENT_MARKER_PREFIX,
   cloneTemplateTarget,
   listInstalledTargets,
   listTargetTemplates,
-  loadProfile,
   loadInstalledTarget,
   resolveRuntimePaths,
-  resolveUserPath,
   saveInstalledTarget,
   createInstalledTarget,
   targetRegistrationReviewCommand,
-  stripManagedBlock,
   ensureRuntimeState,
   removeInstalledTarget,
   type TargetSpec,
 } from "./runtime";
-import { purgeOpenCodeGentlesmithAgents } from "./opencode";
 
 import { applyTargetAdoption, previewTargetAdoption, rollbackTargetAdoption, readTargetRegistration } from "../src/application/target-registration";
 
@@ -30,13 +20,11 @@ function usage(): never {
   console.log("Usage:");
   console.log("  gentlesmith target list");
   console.log("  gentlesmith target add <template>");
-  console.log("  gentlesmith target set-profile <name> <profile>");
   console.log("  gentlesmith target enable <name>");
   console.log("  gentlesmith target disable <name>");
   console.log("  gentlesmith target remove <name>");
   console.log("  gentlesmith target adopt <installed-name> [--confirm-preview-hash <sha256> --apply]");
   console.log("  gentlesmith target adopt-rollback <installed-name> --confirm-preview-hash <sha256> [--apply]");
-  console.log("  gentlesmith target purge <name>");
   process.exit(1);
 }
 
@@ -104,34 +92,6 @@ async function setTargetEnabled(name: string | undefined, enabled: boolean): Pro
   console.log(`${enabled ? "Enabled" : "Disabled"} target: ${name}`);
 }
 
-async function setTargetProfile(name: string | undefined, profileName: string | undefined): Promise<void> {
-  if (!name || !profileName) usage();
-  const paths = resolveRuntimePaths();
-  await ensureRuntimeState(paths);
-  const installed = await loadInstalledTarget(paths, name);
-  if (!installed) {
-    console.error(`Target not installed: ${name}`);
-    process.exit(1);
-  }
-
-  try {
-    if (existsSync(resolveUserPath(profileName)) && profileName.endsWith(".yaml")) {
-      await loadProfileManifest(resolveUserPath(profileName));
-    } else {
-      await loadProfile(paths, profileName);
-    }
-  } catch {
-    console.error(`Profile not found or invalid: ${profileName}`);
-    process.exit(1);
-  }
-
-  await saveInstalledTarget(paths, name, {
-    ...installed.spec,
-    profile: profileName,
-  });
-  console.log(`Set target profile: ${name} → ${profileName}`);
-}
-
 async function removeTarget(name?: string): Promise<void> {
   if (!name) usage();
   const paths = resolveRuntimePaths();
@@ -143,50 +103,6 @@ async function removeTarget(name?: string): Promise<void> {
   }
   await removeInstalledTarget(paths, name);
   console.log(`Removed target definition: ${name}`);
-}
-
-async function purgeManagedBlock(spec: TargetSpec): Promise<void> {
-  const destination = resolveUserPath(spec.destination);
-  if (!existsSync(destination)) return;
-  const current = await readFile(destination, "utf8");
-  if (!BLOCK_RE.test(current)) return;
-
-  const stripped = stripManagedBlock(current);
-  const finalContent = stripped.length > 0 ? `${stripped}\n` : "";
-  await writeFile(destination, finalContent, "utf8");
-}
-
-async function purgePerFragment(spec: TargetSpec): Promise<void> {
-  const destination = resolveUserPath(spec.destination);
-  if (!existsSync(destination)) return;
-  const files = (await readdir(destination)).filter((file) => file.endsWith(".mdc"));
-  for (const file of files) {
-    const fullPath = join(destination, file);
-    const content = await readFile(fullPath, "utf8");
-    if (content.includes(FRAGMENT_MARKER_PREFIX)) {
-      await unlink(fullPath);
-    }
-  }
-}
-
-async function purgeTarget(name?: string): Promise<void> {
-  if (!name) usage();
-  const paths = resolveRuntimePaths();
-  await ensureRuntimeState(paths);
-  const installed = await loadInstalledTarget(paths, name);
-  if (!installed) {
-    console.error(`Target not installed: ${name}`);
-    process.exit(1);
-  }
-
-  if (installed.spec.mode === "per-fragment") {
-    await purgePerFragment(installed.spec);
-  } else if (installed.spec.mode === "opencode-agent") {
-    await purgeOpenCodeGentlesmithAgents(installed.spec.destination);
-  } else {
-    await purgeManagedBlock(installed.spec);
-  }
-  console.log(`Purged rendered output for target: ${name}`);
 }
 
 function shellQuote(value: string): string { return `'${value.replaceAll("'", "'\\''")}'`; }
@@ -239,7 +155,10 @@ export async function runTarget(args: string[]): Promise<void> {
   if (!["adopt", "adopt-rollback"].includes(args[0] ?? "") && args.some(arg => arg === "--confirm-preview-hash" || arg.startsWith("--confirm-preview-hash="))) {
     throw new Error("Adoption confirmation is only supported by target adopt/adopt-rollback.");
   }
-  const [subcommand, name, value] = args;
+  const [subcommand, name] = args;
+  if (subcommand === "set-profile" || subcommand === "purge") {
+    throw new Error(`unsupported target deployment route: target ${subcommand} is retired; use Profile v1 preview and hash-bound apply for managed-block/prepend targets. Per-fragment and OpenCode deployment are unsupported in this beta.`);
+  }
   switch (subcommand) {
     case "adopt":
       await adopt(args.slice(1), false);
@@ -253,9 +172,6 @@ export async function runTarget(args: string[]): Promise<void> {
     case "add":
       await addTarget(name);
       return;
-    case "set-profile":
-      await setTargetProfile(name, value);
-      return;
     case "enable":
       await setTargetEnabled(name, true);
       return;
@@ -264,9 +180,6 @@ export async function runTarget(args: string[]): Promise<void> {
       return;
     case "remove":
       await removeTarget(name);
-      return;
-    case "purge":
-      await purgeTarget(name);
       return;
     default:
       usage();

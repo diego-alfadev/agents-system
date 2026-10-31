@@ -1,0 +1,177 @@
+import { expect, test } from "bun:test";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createTargetDefinition, readTargetRegistration } from "../src/application/target-registration";
+
+const repo = join(import.meta.dir, "..");
+
+async function fixture(options: { absent?: boolean; mode?: string; filename?: string } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "v1-undo-"));
+  const runtime = join(root, "runtime"), home = join(root, "home"), bundle = join(root, "bundle");
+  const destination = join(home, ".codex", options.filename ?? "AGENTS.md");
+  const target = join(runtime, "targets", "codex.yaml");
+  const profile = join(bundle, "gentlesmith.profile.yaml");
+  await mkdir(join(home, ".codex"), { recursive: true });
+  await mkdir(join(runtime, "targets"), { recursive: true });
+  await mkdir(bundle);
+  await writeFile(profile, "schemaVersion: 1\nname: sample\nartifacts: []\ntargets:\n  codex:\n    adapter: markdown-managed-block\n");
+  const targetBefore = Buffer.from([
+    "# operator note", "agent: codex", "profile: 'old'  # scalar spelling",
+    `destination: ${JSON.stringify(destination)}`, `mode: ${options.mode ?? "managed-block"}`,
+    "enabled: true", "custom: { value: keep }", "",
+  ].join("\r\n"));
+  await createTargetDefinition(runtime, "codex", targetBefore);
+  const destinationBefore = Buffer.from("Human café.\r\n<!-- gentle-ai:persona -->\nForeign persona\n<!-- /gentle-ai:persona -->\n\nTail  ");
+  if (!options.absent) {
+    await writeFile(destination, destinationBefore);
+    await chmod(destination, 0o600);
+  }
+  const env = { ...process.env, HOME: home, GENTLESMITH_HOME: runtime, PATH: "" };
+  const command = [process.execPath, "run", join(repo, "bin", "distribute.ts")];
+  const run = (args: string[]) => Bun.spawnSync({ cmd: [...command, ...args], cwd: root, env, stdout: "pipe", stderr: "pipe" });
+  const forwardPreview = run(["v1", "preview", "--profile", profile, "--target", "codex", "--json"]);
+  expect([forwardPreview.exitCode, forwardPreview.stderr.toString()]).toEqual([0, ""]);
+  const transaction = JSON.parse(forwardPreview.stdout.toString()).previewHash as string;
+  expect(transaction).toMatch(/^[a-f0-9]{64}$/);
+  const forward = () => run(["v1", "apply", "--profile", profile, "--target", "codex", "--preview-hash", transaction, "--apply", "--json"]);
+  const applied = forward();
+  expect([applied.exitCode, applied.stderr.toString()]).toEqual([0, ""]);
+  const tx = join(runtime, "transactions", "profile-v1", "completed", `codex-${transaction}`);
+  const flags = ["v1", "undo", "codex", "--transaction", transaction];
+  const preview = () => run([...flags, "--json"]);
+  const apply = (hash: string) => run([...flags, "--apply", "--expect-undo-sha", hash, "--json"]);
+  return { root, runtime, home, bundle, destination, target, targetBefore, destinationBefore, transaction, tx, flags,
+    env, command, run, forward, preview, apply };
+}
+
+async function dispose(s: Awaited<ReturnType<typeof fixture>>) { await rm(s.root, { recursive: true, force: true }); }
+function report(result: { exitCode: number; stderr: Uint8Array; stdout: Uint8Array }) {
+  expect([result.exitCode, Buffer.from(result.stderr).toString()]).toEqual([0, ""]);
+  return JSON.parse(Buffer.from(result.stdout).toString());
+}
+
+for (const mode of ["managed-block", "prepend"]) {
+  test(`public ${mode} undo previews exact inverse, restores bytes/mode/registration and replays`, async () => {
+    const s = await fixture({ mode });
+    try {
+      const targetAfter = await readFile(s.target), destinationAfter = await readFile(s.destination);
+      const registrationAfter = (await readTargetRegistration(s.runtime, "codex"))!.recordHash;
+      const p = report(s.preview());
+      expect(p.undoHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(p.undoHash).not.toBe(s.transaction);
+      expect(p.nextAction).toContain(`--expect-undo-sha '${p.undoHash}'`);
+      expect(await readFile(s.target)).toEqual(targetAfter);
+      expect(await readFile(s.destination)).toEqual(destinationAfter);
+      expect((await readTargetRegistration(s.runtime, "codex"))!.recordHash).toBe(registrationAfter);
+      expect(report(s.apply(p.undoHash)).status).toBe("undone");
+      expect(await readFile(s.target)).toEqual(s.targetBefore);
+      expect(await readFile(s.destination)).toEqual(s.destinationBefore);
+      expect((await lstat(s.destination)).mode & 0o777).toBe(0o600);
+      const restored = (await readTargetRegistration(s.runtime, "codex"))!;
+      expect(restored.resource.ino).toBe((await lstat(s.target)).ino);
+      expect(restored.recordHash).not.toBe(registrationAfter);
+      expect(report(s.apply(p.undoHash)).status).toBe("unchanged");
+      expect(report(s.preview()).undoHash).toBe(p.undoHash);
+      expect(s.forward().exitCode).not.toBe(0);
+      expect(await Bun.file(join(s.tx, "target.before")).exists()).toBe(true);
+      expect(await Bun.file(join(s.tx, "undo.applied.json")).exists()).toBe(true);
+    } finally { await dispose(s); }
+  });
+}
+
+test("undo removes only the verified transaction-created destination and validates absent-state replay", async () => {
+  const s = await fixture({ absent: true });
+  try {
+    const p = report(s.preview());
+    expect(p.restoreDestination).toBe("absent");
+    expect(report(s.apply(p.undoHash)).status).toBe("undone");
+    expect(await Bun.file(s.destination).exists()).toBe(false);
+    expect(await readFile(s.target)).toEqual(s.targetBefore);
+    expect(report(s.apply(p.undoHash)).status).toBe("unchanged");
+    await writeFile(s.destination, "third party");
+    expect(s.apply(p.undoHash).exitCode).not.toBe(0);
+    expect(await readFile(s.destination, "utf8")).toBe("third party");
+  } finally { await dispose(s); }
+});
+
+test("requires exact selector, distinct persisted undo hash and explicit confirmation", async () => {
+  const s = await fixture();
+  try {
+    const p = report(s.preview());
+    for (const flags of [
+      ["v1", "undo", "codex"], ["v1", "undo", "other", "--transaction", s.transaction],
+      [...s.flags, "--apply"], [...s.flags, "--apply", "--expect-undo-sha", s.transaction],
+      [...s.flags, "--force"], [...s.flags, "--transaction", s.transaction],
+    ]) expect(s.run(flags).exitCode).not.toBe(0);
+    await writeFile(p.previewPath, "{}\n");
+    expect(s.apply(p.undoHash).exitCode).not.toBe(0);
+    expect(await readFile(s.target)).not.toEqual(s.targetBefore);
+  } finally { await dispose(s); }
+});
+
+for (const resource of ["target", "destination", "profile", "backup", "journal", "receipt", "registration"]) {
+  test(`undo refuses ${resource} drift/tampering before writes`, async () => {
+    const s = await fixture();
+    try {
+      const p = report(s.preview());
+      const after = await readFile(s.destination);
+      const paths: Record<string, string> = { target: s.target, destination: s.destination,
+        profile: join(s.bundle, "gentlesmith.profile.yaml"), backup: join(s.tx, "destination.before"),
+        journal: join(s.tx, "journal.json"), receipt: join(s.tx, "applied.json"),
+        registration: (await readTargetRegistration(s.runtime, "codex"))!.recordPath };
+      const path = paths[resource]!;
+      await writeFile(path, Buffer.concat([await readFile(path), Buffer.from("drift")]));
+      expect(s.apply(p.undoHash).exitCode).not.toBe(0);
+      if (resource !== "destination") expect(await readFile(s.destination)).toEqual(after);
+      expect(await Bun.file(join(s.tx, "undo.started")).exists()).toBe(false);
+    } finally { await dispose(s); }
+  });
+}
+
+test("same-byte destination inode replacement refuses inverse", async () => {
+  const s = await fixture();
+  try {
+    const p = report(s.preview());
+    const replacement = `${s.destination}.replacement`;
+    await writeFile(replacement, await readFile(s.destination));
+    await chmod(replacement, 0o600);
+    await rename(replacement, s.destination);
+    expect(s.apply(p.undoHash).exitCode).not.toBe(0);
+    expect(await readFile(s.target)).not.toEqual(s.targetBefore);
+  } finally { await dispose(s); }
+});
+
+test("unsupported instruction path and retained lock never authorize undo", async () => {
+  const unsupported = await fixture({ filename: "unrelated.txt" });
+  try { expect(unsupported.preview().exitCode).not.toBe(0); }
+  finally { await dispose(unsupported); }
+  const s = await fixture();
+  try {
+    const p = report(s.preview());
+    await writeFile(join(s.runtime, ".target-authority", ".lock"), `${process.pid}\n`);
+    expect(s.apply(p.undoHash).exitCode).not.toBe(0);
+    expect(await Bun.file(join(s.tx, "undo.started")).exists()).toBe(false);
+  } finally { await dispose(s); }
+});
+
+test("late manager evidence drift at destination seam blocks write and retains fail-closed evidence", async () => {
+  const s = await fixture();
+  try {
+    const p = report(s.preview()), after = await readFile(s.destination);
+    const child = Bun.spawn({ cmd: [...s.command, ...s.flags, "--apply", "--expect-undo-sha", p.undoHash, "--json"],
+      cwd: s.root, env: { ...s.env, GENTLESMITH_V1_TEST_PAUSE_UNDO_BEFORE_DESTINATION_MS: "700" }, stdout: "pipe", stderr: "pipe" });
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (await Bun.file(join(s.tx, "undo.started")).exists()) break;
+      await Bun.sleep(10);
+    }
+    expect(await Bun.file(join(s.tx, "undo.started")).exists()).toBe(true);
+    await mkdir(join(s.home, ".gentle-ai"));
+    await writeFile(join(s.home, ".gentle-ai", "state.json"), '{"installed_agents":["codex"],"persona":"neutral"}');
+    expect(await child.exited).not.toBe(0);
+    expect(await readFile(s.destination)).toEqual(after);
+    expect(await readFile(s.target)).not.toEqual(s.targetBefore);
+    expect(s.apply(p.undoHash).stderr.toString()).toMatch(/interrupted|incomplete|started/i);
+    expect(s.forward().exitCode).not.toBe(0);
+  } finally { await dispose(s); }
+});

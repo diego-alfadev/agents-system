@@ -132,6 +132,7 @@ function profileCapabilitiesForTarget(capabilities: CapabilityCandidate[], targe
 }
 
 function renderImportResult(result: ModularizeAgentsResult): string {
+  const guidance = importGuidance(result);
   const lines = [
     result.wroteFiles ? "gentlesmith import draft written" : "gentlesmith import preview",
     `Profile: ${result.profileName}`,
@@ -163,16 +164,10 @@ function renderImportResult(result: ModularizeAgentsResult): string {
   lines.push(
     "",
     "Next:",
-    `  gentlesmith v1 inspect --profile ${result.manifestPath}`,
-    `  gentlesmith export --profile ${result.manifestPath}`,
-    ...(result.targetName ? [
-      `  gentlesmith target set-profile ${result.targetName} ${result.manifestPath}`,
-      `  gentlesmith sync --target ${result.targetName}`,
-    ] : [
-      "  choose a target when you are ready to apply:",
-      `  gentlesmith target set-profile <target> ${result.manifestPath}`,
-      "  gentlesmith sync --target <target>",
-    ]),
+    `  ${guidance.nextCommands.inspect}`,
+    `  ${guidance.nextCommands.exportReview}`,
+    ...(guidance.nextCommands.previewTarget ? [`  ${guidance.nextCommands.previewTarget}`] : []),
+    `  ${guidance.nextStep}`,
   );
 
   return lines.join("\n");
@@ -190,8 +185,29 @@ function importSummary(result: ModularizeAgentsResult) {
     capabilities: result.capabilities,
     skipped: result.skipped,
     warnings: result.warnings,
-    nextCommands: result.nextCommands,
+    ...importGuidance(result),
   };
+}
+
+function importGuidance(result: ModularizeAgentsResult) {
+  const manifest = quotePosixShellArg(result.manifestPath);
+  const target = result.targetName ? quotePosixShellArg(result.targetName) : undefined;
+  return {
+    nextCommands: {
+      inspect: `gentlesmith v1 inspect --profile ${manifest}`,
+      ...(target ? { render: `gentlesmith v1 render --profile ${manifest} --target ${target}` } : {}),
+      exportReview: `gentlesmith export --profile ${manifest}`,
+      exportPublic: `gentlesmith export --profile ${manifest} --public`,
+      ...(target ? { previewTarget: `gentlesmith v1 preview --profile ${manifest} --target ${target} --json` } : {}),
+    },
+    nextStep: target
+      ? "Review the JSON preview for conflicts, then run its exact nextAction. Do not construct an apply command or rebind manually."
+      : "Choose an installed target in managed-block/prepend mode, then preview this manifest for that target with --json. Review conflicts and run the preview's exact nextAction.",
+  };
+}
+
+function quotePosixShellArg(value: string): string {
+  return `'${value.replace(/'/g, `'"'"'`)}'`;
 }
 
 function readFlag(args: string[], flag: string): string | undefined {
