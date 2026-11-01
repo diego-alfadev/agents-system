@@ -34,10 +34,8 @@ mock.module("node:fs/promises", () => ({ ...fs, open: async (...args) => {
   }
   return originalOpen(...args);
 }}));
-process.argv = [process.execPath, ${JSON.stringify(entry)}, ...${JSON.stringify(args)}];
-await import(${JSON.stringify(entry)});
 `);
-    return Bun.spawnSync([process.execPath, script], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
+    return Bun.spawnSync([process.execPath, "--preload", script, entry, ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
   };
   const recordMissing = (name: string) => lstat(join(runtime, ".target-authority/records", `${name}.json`))
     .then(() => false, () => true);

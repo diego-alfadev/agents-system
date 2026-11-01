@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { readTargetRegistration } from "../src/application/target-registration";
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
@@ -507,4 +510,49 @@ describe("Profile v1 target preview", () => {
       await rm(state.root, { recursive: true, force: true });
     }
   });
+});
+
+test.each(["writeFile", "chmod", "sync"])("failed preview %s is unpublished and a regular retry succeeds", async phase => {
+  const state = await fixture();
+  try {
+    const registration = (await readTargetRegistration(state.runtime, "codex"))!;
+    const paths = [state.target, state.destination, registration.recordPath];
+    const before = await Promise.all(paths.map(path => readFile(path)));
+    const modes = await Promise.all(paths.map(async path => (await stat(path)).mode));
+    const cache = join(state.runtime, "previews/profile-v1");
+    const entry = join(repo, "bin/distribute.ts");
+    const script = join(state.root, "fail-preview.ts");
+    const args = ["v1", "preview", "--profile", profile, "--target", "codex", "--json"];
+    await Bun.write(script, `import { mock } from "bun:test";
+import * as fs from "node:fs/promises";
+const originalOpen = fs.open;
+mock.module("node:fs/promises", () => ({ ...fs, open: async (...args) => {
+  const handle = await originalOpen(...args);
+  if (args[1] !== "wx" || !String(args[0]).startsWith(${JSON.stringify(cache)})) return handle;
+  return new Proxy(handle, { get(target, key) {
+    if (key === ${JSON.stringify(phase)}) return async () => {
+      if (key === "writeFile") await target.writeFile("{");
+      throw Object.assign(new Error("Injected preview persistence failure"), { code: "EIO" });
+    };
+    const value = Reflect.get(target, key, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  }});
+}}));
+`);
+    const failed = Bun.spawnSync([process.execPath, "--preload", script, entry, ...args], { cwd: repo,
+      env: { ...process.env, HOME: state.home, GENTLESMITH_HOME: state.runtime }, stdout: "pipe", stderr: "pipe" });
+    expect(failed.exitCode).toBe(0);
+    expect(JSON.parse(failed.stdout.toString()).conflicts.join(" ")).toContain("Injected preview persistence failure");
+    expect(await readdir(cache)).toEqual([]);
+    expect(await Promise.all(paths.map(path => readFile(path)))).toEqual(before);
+    const retry = JSON.parse(preview(state.home, state.runtime).stdout.toString());
+    expect(retry.conflicts).toEqual([]);
+    expect(retry.previewHash).toMatch(/^[a-f0-9]{64}$/);
+    const record = JSON.parse(await readFile(retry.previewPath, "utf8"));
+    expect(record.sha256).toBe(createHash("sha256").update(JSON.stringify(record.payload)).digest("hex"));
+    expect((await stat(retry.previewPath)).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(preview(state.home, state.runtime).stdout.toString()).previewHash).toBe(retry.previewHash);
+    expect(await Promise.all(paths.map(path => readFile(path)))).toEqual(before);
+    expect(await Promise.all(paths.map(async path => (await stat(path)).mode))).toEqual(modes);
+  } finally { await rm(state.root, { recursive: true, force: true }); }
 });

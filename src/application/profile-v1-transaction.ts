@@ -1,3 +1,4 @@
+import { link } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, open, readFile, mkdir, rename, rm, unlink, realpath } from "node:fs/promises";
@@ -85,11 +86,7 @@ function previewBytes(files: readonly Snapshot[], intent: ProfileV1Intent): Buff
 export async function persistProfileV1Preview(runtimeHome: string, files: readonly Snapshot[], intent: ProfileV1Intent): Promise<string> {
   const hash = previewHash(files, intent), path = await previewArtifact(runtimeHome, intent.target, hash);
   const bytes = previewBytes(files, intent);
-  try { await durableWrite(path, bytes, 0o600); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    if (!(await snapshotRegular(path)).bytes.equals(bytes)) throw new Error("Tampered persisted Profile v1 preview.");
-  }
+  await publishPreviewBytes(path, bytes, "Tampered persisted Profile v1 preview.");
   return path;
 }
 export async function assertProfileV1Preview(runtimeHome: string, hash: string, files: readonly Snapshot[], intent: ProfileV1Intent): Promise<void> {
@@ -200,6 +197,7 @@ async function applyLocked(args: {
   const { runtimeHome, targetName, target, destination, binding, finalContent, expectedHash, sources, authorityHash, operation, finalBytesBase64, validate } = args;
   const txRoot = join(runtimeHome, "transactions", "profile-v1");
   const tx = join(txRoot, targetName);
+  const completedPath = join(txRoot, "completed", `${targetName}-${expectedHash}`);
   const bindingBytes = Buffer.from(binding);
   const finalBytes = profileV1FinalBytes({ finalContent, operation, finalBytesBase64 });
   await ensurePrivateDirectory(runtimeHome);
@@ -304,9 +302,7 @@ async function applyLocked(args: {
     await durableWrite(join(tx, "applied.json"), appliedBytes, 0o600);
     await durableWrite(join(tx, "applied.sha256"), Buffer.from(`${digest(appliedBytes)}\n`), 0o600);
     await ensurePrivateDirectory(join(txRoot, "completed"));
-    await rename(tx, join(txRoot, "completed", `${targetName}-${expectedHash}`));
-    await syncDir(join(txRoot, "completed"));
-    await syncDir(txRoot);
+    await rename(tx, completedPath);
   } catch (error) {
     if (journaled) {
       const failures: string[] = [];
@@ -336,6 +332,14 @@ async function applyLocked(args: {
       await syncDir(txRoot);
     } else { await rm(preparationPath, { recursive: true, force: true }); }
     throw error;
+  }
+  // Publication ends compensation: the completed receipt and applied resources
+  // must stay coherent even when confirming directory durability fails.
+  try {
+    await syncDir(dirname(completedPath));
+    await syncDir(txRoot);
+  } catch (error) {
+    throw new Error(`Profile v1 completion durability is uncertain; completed receipt retained at ${completedPath}. Retry the exact reviewed apply command to validate its receipt; do not run v1 recover. Cause: ${String(error)}`);
   }
 }
 
@@ -736,12 +740,7 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
     if (!args.apply) {
       await ensurePrivateDirectory(join(runtimeHome, "previews"));
       await ensurePrivateDirectory(dirname(path));
-      try { await durableWrite(path, previewBytes, 0o600); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        if (!(await snapshotRegular(path)).bytes.equals(previewBytes)) throw new Error("Tampered persisted Profile v1 undo preview.");
-      }
-      await syncDir(dirname(path));
+      await publishPreviewBytes(path, previewBytes, "Tampered persisted Profile v1 undo preview.");
       return result("preview", undoHash);
     }
     if (args.expectedUndoHash !== undoHash || !(await snapshotRegular(path)).bytes.equals(previewBytes)) {
@@ -796,4 +795,19 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
     return result("undone", undoHash);
   };
   return args.apply ? withTargetRegistrationLock(runtimeHome, execute) : execute();
+}
+
+async function publishPreviewBytes(path: string, bytes: Buffer, mismatchMessage: string): Promise<void> {
+  const temporary = join(dirname(path), `.preview-${randomUUID()}.tmp`);
+  try {
+    // Publish only complete, flushed bytes. A hard link is create-only: unlike
+    // rename, it cannot replace an existing preview or hide tampering.
+    await durableWrite(temporary, bytes, 0o600);
+    try { await link(temporary, path); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (!(await snapshotRegular(path)).bytes.equals(bytes)) throw new Error(mismatchMessage);
+    }
+    await syncDir(dirname(path));
+  } finally { await rm(temporary, { force: true }); }
 }

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -341,3 +342,58 @@ for (const tamper of ["token", "target", "preparation", "published-journal"]) {
     } finally { await dispose(s); }
   });
 }
+
+test.each(["completed", "root"])("completion sync failure at %s retains coherent applied state and permits exact replay", async phase => {
+  const s = await fixture();
+  try {
+    const originalDestination = await readFile(s.destination);
+    const originalModes = [(await stat(s.target)).mode, (await stat(s.destination)).mode];
+    const p = s.preview();
+    const txRoot = join(s.runtime, "transactions/profile-v1");
+    const completed = join(txRoot, "completed", `codex-${p.previewHash}`);
+    const failPath = phase === "completed" ? join(txRoot, "completed") : txRoot;
+    const marker = join(s.root, "completion-sync-fault");
+    const script = join(s.root, "fail-completion.ts");
+    const entry = join(repo, "bin/distribute.ts");
+    const args = ["v1", "apply", "--profile", profile, "--target", "codex", "--preview-hash", p.previewHash, "--apply", "--json"];
+    await Bun.write(script, `import { mock } from "bun:test";
+import { existsSync } from "node:fs";
+import * as fs from "node:fs/promises";
+const originalOpen = fs.open;
+let injected = false;
+mock.module("node:fs/promises", () => ({ ...fs, open: async (...args) => {
+  const handle = await originalOpen(...args);
+  if (injected || args[1] !== "r" || String(args[0]) !== ${JSON.stringify(failPath)} || !existsSync(${JSON.stringify(completed)})) return handle;
+  return new Proxy(handle, { get(target, key) {
+    if (key === "sync") return async () => {
+      injected = true;
+      await fs.writeFile(${JSON.stringify(marker)}, "injected after completion publication");
+      throw Object.assign(new Error("Injected completion sync failure"), { code: "EIO" });
+    };
+    const value = Reflect.get(target, key, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  }});
+}}));
+`);
+    const failed = Bun.spawnSync([process.execPath, "--preload", script, entry, ...args], { cwd: repo,
+      env: { ...process.env, HOME: s.home, GENTLESMITH_HOME: s.runtime }, stdout: "pipe", stderr: "pipe" });
+    expect(failed.exitCode).not.toBe(0);
+    expect(existsSync(marker)).toBe(true);
+    expect(failed.stderr.toString()).toContain("Injected completion sync failure");
+    expect(await readFile(s.target, "utf8")).toBe(s.bytes.toString().replace("'old'", JSON.stringify(profile)));
+    expect((await readFile(s.destination)).subarray(0, originalDestination.length)).toEqual(originalDestination);
+    expect([(await stat(s.target)).mode, (await stat(s.destination)).mode]).toEqual(originalModes);
+    const registration = (await readTargetRegistration(s.runtime, "codex"))!;
+    const paths = [s.target, s.destination, registration.recordPath];
+    const after = await Promise.all(paths.map(path => readFile(path)));
+    expect(existsSync(join(txRoot, "codex"))).toBe(false);
+    expect(await readFile(join(completed, "target.before"))).toEqual(s.bytes);
+    expect(await readFile(join(completed, "destination.before"))).toEqual(originalDestination);
+    const replay = s.apply(p.previewHash);
+    expect(replay.exitCode).toBe(0);
+    expect(JSON.parse(replay.stdout.toString()).status).toBe("unchanged");
+    expect(await Promise.all(paths.map(path => readFile(path)))).toEqual(after);
+    expect(failed.stderr.toString()).toContain("Retry the exact reviewed apply command");
+    expect(failed.stderr.toString()).toContain("do not run v1 recover");
+  } finally { await dispose(s); }
+});

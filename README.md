@@ -568,3 +568,11 @@ gentlesmith v1 undo codex --transaction <original-preview-hash> --apply --expect
 The distinct persisted undo preview binds that transaction, verified backups, current identities/registration and fresh manager evidence. This beta supports the existing managed-block/prepend adapters at recognized global or current-workspace instruction paths. Undo restores exact prior destination bytes/mode (or removes only the verified transaction-created destination when originally absent), exact prior target YAML bytes and registration for the proved restored inode. It does not grant general rewrite or external deletion permission. Sources, canonical parents, bytes, inodes, registration and manager evidence are rechecked under the shared lock and at the destination write boundary.
 
 Backups and forward/undo receipts remain under `transactions/profile-v1/completed/<target>-<original-preview-hash>/`. Repeating the exact undo validates the restored state before reporting unchanged; the old forward apply receipt cannot replay afterward. Drift, tampering, unsupported paths and incomplete undo fail closed. An interrupted completed undo retains evidence for inspection and has no automatic resume in this beta; `v1 recover` is only for interrupted forward apply. Coach rollback remains a separate flow. As with forward apply, do not run non-cooperating writers concurrently: final-check-to-rename/unlink is not a filesystem compare-and-swap.
+
+## Deployment failure boundaries
+
+Forward and undo previews publish complete, flushed private records with create-only semantics. Failed preview writes can be retried; existing suspicious records are never replaced to make a retry succeed.
+
+A completed forward receipt ends automatic compensation. If confirming directory durability fails afterward, Gentlesmith returns a nonzero uncertainty error but preserves the coherent applied files, registration, receipt and backups. Retry the exact reviewed apply command to validate its unchanged state; do not run `v1 recover` for a completed operation. Source or destination drift still refuses replay.
+
+Interrupted forward recovery and completed undo remain different operations. Interrupted undo may require manual inspection; these guarantees do not provide multi-file atomicity or a compare-and-swap against non-cooperating writers.

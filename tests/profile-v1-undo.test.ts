@@ -1,3 +1,5 @@
+import { readdir } from "node:fs/promises";
+import { basename } from "node:path";
 import { expect, test } from "bun:test";
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -173,5 +175,43 @@ test("late manager evidence drift at destination seam blocks write and retains f
     expect(await readFile(s.target)).not.toEqual(s.targetBefore);
     expect(s.apply(p.undoHash).stderr.toString()).toMatch(/interrupted|incomplete|started/i);
     expect(s.forward().exitCode).not.toBe(0);
+  } finally { await dispose(s); }
+});
+
+test.each(["writeFile", "sync"])("failed undo preview %s does not poison a regular retry", async phase => {
+  const s = await fixture();
+  try {
+    const cache = join(s.runtime, "previews/profile-v1-undo");
+    const paths = [s.target, s.destination, join(s.runtime, ".target-authority/records/codex.json")];
+    const before = await Promise.all(paths.map(path => readFile(path)));
+    const script = join(s.root, "fail-undo-preview.ts"), entry = join(repo, "bin/distribute.ts");
+    const args = ["v1", "undo", "codex", "--transaction", basename(s.tx).slice("codex-".length), "--json"];
+    await writeFile(script, `import { mock } from "bun:test";
+import * as fs from "node:fs/promises";
+const originalOpen = fs.open;
+mock.module("node:fs/promises", () => ({ ...fs, open: async (...args) => {
+  const handle = await originalOpen(...args);
+  if (args[1] !== "wx" || !String(args[0]).startsWith(${JSON.stringify(cache)})) return handle;
+  return new Proxy(handle, { get(target, key) {
+    if (key === ${JSON.stringify(phase)}) return async () => {
+      if (key === "writeFile") await target.writeFile("{");
+      throw Object.assign(new Error("Injected undo preview persistence failure"), { code: "EIO" });
+    };
+    const value = Reflect.get(target, key, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  }});
+}}));
+`);
+    const failed = Bun.spawnSync([process.execPath, "--preload", script, entry, ...args], { cwd: s.root,
+      env: { ...process.env, HOME: join(s.root, "home"), GENTLESMITH_HOME: s.runtime, PATH: "" }, stdout: "pipe", stderr: "pipe" });
+    expect(failed.exitCode).not.toBe(0);
+    expect(failed.stderr.toString()).toContain("Injected undo preview persistence failure");
+    expect(await readdir(cache)).toEqual([]);
+    expect(await Promise.all(paths.map(path => readFile(path)))).toEqual(before);
+    const retry = report(s.preview());
+    expect(retry.status).toBe("preview");
+    expect(report(s.preview()).undoHash).toBe(retry.undoHash);
+    expect(await Promise.all(paths.map(path => readFile(path)))).toEqual(before);
+    expect(report(s.apply(retry.undoHash)).status).toBe("undone");
   } finally { await dispose(s); }
 });
