@@ -576,3 +576,11 @@ Forward and undo previews publish complete, flushed private records with create-
 A completed forward receipt ends automatic compensation. If confirming directory durability fails afterward, Gentlesmith returns a nonzero uncertainty error but preserves the coherent applied files, registration, receipt and backups. Retry the exact reviewed apply command to validate its unchanged state; do not run `v1 recover` for a completed operation. Source or destination drift still refuses replay.
 
 Interrupted forward recovery and completed undo remain different operations. Interrupted undo may require manual inspection; these guarantees do not provide multi-file atomicity or a compare-and-swap against non-cooperating writers.
+
+## Check the distributable core
+
+From a development checkout with dependencies already available, run `bun run pack:smoke`. It packs without lifecycle scripts, compares approved source/archive/extracted bytes and executable modes, and checks the extracted CLI identity and help in disposable state. It never updates the global installation or a live harness.
+
+The report explicitly distinguishes included guide/skill assets from core-only coverage. Packaging a skill is not activation; a non-interactive guide check is not an interactive deployment trial. Missing or changed files declared by the package still fail.
+
+This check reuses the checkout's dependencies read-only. It does **not** prove a fresh consumer install or registry integrity; those require a separate installed-consumer rehearsal without `NODE_PATH`. No build, dependency installation or agent invocation is performed by `pack:smoke`.

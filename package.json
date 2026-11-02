@@ -32,7 +32,8 @@
     "distribute": "bun run bin/distribute.ts",
     "pack:check": "bun pm pack --dry-run",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "pack:smoke": "bun run scripts/package-smoke.ts"
   },
   "dependencies": {
     "@inquirer/prompts": "^7",
