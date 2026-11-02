@@ -584,3 +584,9 @@ From a development checkout with dependencies already available, run `bun run pa
 The report explicitly distinguishes included guide/skill assets from core-only coverage. Packaging a skill is not activation; a non-interactive guide check is not an interactive deployment trial. Missing or changed files declared by the package still fail.
 
 This check reuses the checkout's dependencies read-only. It does **not** prove a fresh consumer install or registry integrity; those require a separate installed-consumer rehearsal without `NODE_PATH`. No build, dependency installation or agent invocation is performed by `pack:smoke`.
+
+## Packaged agent-entry skill
+
+The package includes `skills/gentlesmith/SKILL.md` and its local command reference. They teach a compatible agent to recognize customization requests, check its selected Gentlesmith engine, separate diagnosis from edit authority, and require readable preview, consent and rollback before live changes. Ordinary domain work does not activate this workflow.
+
+**Packaged does not mean installed or active.** No Claude Code, OpenCode or Codex skill directory, settings or harness file is modified by this package change. Activation and real-agent journeys are separate steps. The command reference may describe optional operations such as the guide; agents must verify the selected engine supports an operation and stop rather than silently switching installations or bypassing a refusal.
