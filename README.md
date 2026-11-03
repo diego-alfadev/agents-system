@@ -590,3 +590,11 @@ This check reuses the checkout's dependencies read-only. It does **not** prove a
 The package includes `skills/gentlesmith/SKILL.md` and its local command reference. They teach a compatible agent to recognize customization requests, check its selected Gentlesmith engine, separate diagnosis from edit authority, and require readable preview, consent and rollback before live changes. Ordinary domain work does not activate this workflow.
 
 **Packaged does not mean installed or active.** No Claude Code, OpenCode or Codex skill directory, settings or harness file is modified by this package change. Activation and real-agent journeys are separate steps. The command reference may describe optional operations such as the guide; agents must verify the selected engine supports an operation and stop rather than silently switching installations or bypassing a refusal.
+
+## Review one change interactively
+
+Run `gentlesmith guide --profile <manifest.yaml> --target <installed-name>` in a terminal. The guide uses the same Profile v1 preview, registration, apply and undo operations as the explicit CLI; it does not create a second writer or extend supported target modes. Add `--details` for exact file and evidence views.
+
+The safe default is Cancel. Saving preview bookkeeping, recording an existing configuration, applying a reviewed hash and undoing a completed change are separate choices. The guide shows affected paths and readable instructions before offering apply; ambiguous byte displays require exact review. Interrupted or failed steps may leave already-authorized registration or preview evidence, and cancellation does not pretend to undo earlier completed stages.
+
+Only installed, explicitly enabled `managed-block` and `prepend` targets are supported. Target setup, profile creation, external-region changes and interrupted forward recovery remain separate operations. Non-interactive use refuses without bootstrapping runtime state. File status is not proof that an agent behaved better.

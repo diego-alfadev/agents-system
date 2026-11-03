@@ -14,8 +14,10 @@ import { runTarget } from "./target";
 import { planOpenCodeProfiles, summarizeOpenCodeProfilesPlan } from "./opencode";
 import { homedir } from "node:os";
 import { applyProfileV1Transaction, assertProfileV1ResourceSeparation, assertProfileV1Preview, persistProfileV1Preview, previewHash, recoverProfileV1Transaction, replayProfileV1Transaction, snapshotRegular, undoCompletedProfileV1Transaction, type ProfileV1UndoResources } from "../src/application/profile-v1-transaction";
-import { readTargetRegistration } from "../src/application/target-registration";
+import { previewTargetAdoption, applyTargetAdoption, readTargetRegistration } from "../src/application/target-registration";
 import { type GuideView } from "../src/domain/guide-view";
+import type { GuideOperations } from "./guide";
+import { observeDeploymentStatus } from "../src/application/deployment-status";
 import { exactProfileScalarEdit, proveWriteFootprint } from "../src/domain/write-footprint";
 import { assertMarkerFreePayload, inspectManagedRegions, inspectManagedRegionBytes, spliceGentlesmithBytes, type ManagedInspection } from "../src/domain/managed-regions";
 import { prepareOwnershipPreflight, revalidateOwnershipPreflight, type OwnershipEvidenceProvider, type OwnershipPreflightClaim } from "../src/application/ownership-preflight";
@@ -738,6 +740,8 @@ Primary:
   gentlesmith export --public    fail if the profile is not safe for public sharing
   retired target writer    preview profile switch (writes only with --apply)
   gentlesmith status             show agent/profile bindings and sync state
+  gentlesmith guide [--profile <manifest.yaml>] [--target <installed-name>] [--details]
+                                interactively review/apply one target; optional exact undo
   gentlesmith scan               detect importable agent instruction sources
   gentlesmith coach cleanup      plan source/capability cleanup from scan
   gentlesmith coach cleanup --engines         list supported local engines
@@ -817,8 +821,31 @@ async function runMigrate(): Promise<void> {
   }
 }
 
+/** The guide shares these exact CLI planning/authority/transaction bodies. */
+export function createGuideOperations(): GuideOperations {
+  return {
+    targets: async () => (await listInstalledTargets(PATHS)).map(target => ({ name: target.name,
+      enabled: target.spec.enabled === true, mode: target.spec.mode })),
+    validateProfile: async profile => { await loadProfileManifest(resolveUserPath(profile)); },
+    registered: async name => (await readTargetRegistration(PATHS.runtimeHome, name)) !== null,
+    adoptionPreview: name => previewTargetAdoption(PATHS.runtimeHome, name),
+    adopt: (name, hash) => applyTargetAdoption(PATHS.runtimeHome, name, hash),
+    preview: (profile, name) => runProfileV1Preview(["--profile", profile, "--target", name], true),
+    apply: (profile, name, hash) => runProfileV1Apply(["--profile", profile, "--target", name, "--preview-hash", hash, "--apply"], true),
+    status: () => observeDeploymentStatus(PATHS),
+    undo: (name, transaction, apply, hash) => runProfileV1Undo([name, "--transaction", transaction,
+      ...(apply ? ["--apply", "--expect-undo-sha", hash!] : [])], true),
+  };
+}
+
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
+
+  if (command === "guide") {
+    const { runGuide } = await import("./guide");
+    await runGuide(rest, createGuideOperations());
+    return;
+  }
 
   if (!command) {
     const { runBrowse } = await import("./browse");
@@ -940,7 +967,7 @@ async function main() {
   process.exit(1);
 }
 
-main().catch((err) => {
+if (import.meta.main) main().catch((err) => {
   console.error("ERROR:", err instanceof Error ? err.message : String(err));
   process.exit(1);
 });
