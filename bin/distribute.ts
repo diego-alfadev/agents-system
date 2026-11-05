@@ -2,7 +2,7 @@
 
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, unlink, writeFile, lstat } from "node:fs/promises";
-import { existsSync, type Stats } from "node:fs";
+import { existsSync, realpathSync, type Stats } from "node:fs";
 import { basename, dirname, join, isAbsolute, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parse as parseYAML, isMap, isScalar, parseDocument } from "yaml";
@@ -1450,7 +1450,15 @@ function profileV1UndoScope(resources: ProfileV1UndoResources): TargetSpec {
     antigravity: [join(home, ".gemini", "GEMINI.md")],
     agents: [join(home, "AGENTS.md"), join(process.cwd(), "AGENTS.md")],
   };
-  if (!recognized[spec.agent]?.includes(resources.destination.path)) throw new Error("Completed undo destination is not a recognized instruction path for this adapter.");
+  // Directory aliases may name the same workspace. Do not resolve the leaf:
+  // a recognized filename symlink must not authorize an unrelated destination.
+  const destinationDirectory = realpathSync(dirname(resources.destination.path));
+  const recognizedDestination = recognized[spec.agent]?.some(path => {
+    if (basename(path) !== basename(resources.destination.path)) return false;
+    try { return realpathSync(dirname(path)) === destinationDirectory; }
+    catch { return false; }
+  });
+  if (!recognizedDestination) throw new Error("Completed undo destination is not a recognized instruction path for this adapter.");
   return spec;
 }
 

@@ -363,3 +363,12 @@ journal remains blocked for manual inspection; absence alone never permits clean
 Recovery is not a guarantee across every instruction boundary: interruption between a
 resource rename or registration transition and recording its after-identity can require
 manual inspection. Identity drift is refused rather than overwritten.
+
+### Undo adapter path recognition
+
+Undo recognizes a supported instruction filename in the same canonical directory,
+including directory aliases such as macOS `/var` and `/private/var`. It does not
+follow a filename symlink to grant recognition to an unrelated destination.
+Recognition alone is not ownership or write authority: the existing exact
+transaction, registration, filesystem identity, content, and drift checks still
+apply before restoration.

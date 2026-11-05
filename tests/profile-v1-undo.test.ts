@@ -1,29 +1,35 @@
 import { readdir } from "node:fs/promises";
 import { basename } from "node:path";
 import { expect, test } from "bun:test";
-import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTargetDefinition, readTargetRegistration } from "../src/application/target-registration";
 
 const repo = join(import.meta.dir, "..");
 
-async function fixture(options: { absent?: boolean; mode?: string; filename?: string } = {}) {
+async function fixture(options: { absent?: boolean; mode?: string; filename?: string; workspaceAlias?: boolean; agent?: "codex" | "claude" } = {}) {
   const root = await mkdtemp(join(tmpdir(), "v1-undo-"));
   const runtime = join(root, "runtime"), home = join(root, "home"), bundle = join(root, "bundle");
-  const destination = join(home, ".codex", options.filename ?? "AGENTS.md");
-  const target = join(runtime, "targets", "codex.yaml");
+  const agent = options.agent ?? "codex";
+  const workspace = join(root, "workspace"), alias = join(root, "workspace-alias");
+  if (options.workspaceAlias) {
+    await mkdir(workspace);
+    await symlink(workspace, alias, "dir");
+  }
+  const destination = join(options.workspaceAlias ? alias : join(home, `.${agent}`), options.filename ?? (agent === "claude" ? "CLAUDE.md" : "AGENTS.md"));
+  const target = join(runtime, "targets", `${agent}.yaml`);
   const profile = join(bundle, "gentlesmith.profile.yaml");
-  await mkdir(join(home, ".codex"), { recursive: true });
+  await mkdir(join(home, `.${agent}`), { recursive: true });
   await mkdir(join(runtime, "targets"), { recursive: true });
   await mkdir(bundle);
-  await writeFile(profile, "schemaVersion: 1\nname: sample\nartifacts: []\ntargets:\n  codex:\n    adapter: markdown-managed-block\n");
+  await writeFile(profile, `schemaVersion: 1\nname: sample\nartifacts: []\ntargets:\n  ${agent}:\n    adapter: markdown-managed-block\n`);
   const targetBefore = Buffer.from([
-    "# operator note", "agent: codex", "profile: 'old'  # scalar spelling",
+    "# operator note", `agent: ${agent}`, "profile: 'old'  # scalar spelling",
     `destination: ${JSON.stringify(destination)}`, `mode: ${options.mode ?? "managed-block"}`,
     "enabled: true", "custom: { value: keep }", "",
   ].join("\r\n"));
-  await createTargetDefinition(runtime, "codex", targetBefore);
+  await createTargetDefinition(runtime, agent, targetBefore);
   const destinationBefore = Buffer.from("Human café.\r\n<!-- gentle-ai:persona -->\nForeign persona\n<!-- /gentle-ai:persona -->\n\nTail  ");
   if (!options.absent) {
     await writeFile(destination, destinationBefore);
@@ -31,21 +37,57 @@ async function fixture(options: { absent?: boolean; mode?: string; filename?: st
   }
   const env = { ...process.env, HOME: home, GENTLESMITH_HOME: runtime, PATH: "" };
   const command = [process.execPath, "run", join(repo, "bin", "distribute.ts")];
-  const run = (args: string[]) => Bun.spawnSync({ cmd: [...command, ...args], cwd: root, env, stdout: "pipe", stderr: "pipe" });
-  const forwardPreview = run(["v1", "preview", "--profile", profile, "--target", "codex", "--json"]);
+  const run = (args: string[]) => Bun.spawnSync({ cmd: [...command, ...args], cwd: options.workspaceAlias ? workspace : root, env, stdout: "pipe", stderr: "pipe" });
+  const forwardPreview = run(["v1", "preview", "--profile", profile, "--target", agent, "--json"]);
   expect([forwardPreview.exitCode, forwardPreview.stderr.toString()]).toEqual([0, ""]);
   const transaction = JSON.parse(forwardPreview.stdout.toString()).previewHash as string;
   expect(transaction).toMatch(/^[a-f0-9]{64}$/);
-  const forward = () => run(["v1", "apply", "--profile", profile, "--target", "codex", "--preview-hash", transaction, "--apply", "--json"]);
+  const forward = () => run(["v1", "apply", "--profile", profile, "--target", agent, "--preview-hash", transaction, "--apply", "--json"]);
   const applied = forward();
   expect([applied.exitCode, applied.stderr.toString()]).toEqual([0, ""]);
-  const tx = join(runtime, "transactions", "profile-v1", "completed", `codex-${transaction}`);
-  const flags = ["v1", "undo", "codex", "--transaction", transaction];
+  const tx = join(runtime, "transactions", "profile-v1", "completed", `${agent}-${transaction}`);
+  const flags = ["v1", "undo", agent, "--transaction", transaction];
   const preview = () => run([...flags, "--json"]);
   const apply = (hash: string) => run([...flags, "--apply", "--expect-undo-sha", hash, "--json"]);
   return { root, runtime, home, bundle, destination, target, targetBefore, destinationBefore, transaction, tx, flags,
     env, command, run, forward, preview, apply };
 }
+
+test.each(["claude", "codex"] as const)("public %s undo accepts an aliased workspace directory and restores exact state", async agent => {
+  const s = await fixture({ agent, workspaceAlias: true });
+  try {
+    const targetAfter = await readFile(s.target), destinationAfter = await readFile(s.destination);
+    const registrationAfter = (await readTargetRegistration(s.runtime, agent))!.recordHash;
+    const p = report(s.preview());
+    expect(p.undoHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(await readFile(s.target)).toEqual(targetAfter);
+    expect(await readFile(s.destination)).toEqual(destinationAfter);
+    expect((await readTargetRegistration(s.runtime, agent))!.recordHash).toBe(registrationAfter);
+    expect(report(s.apply(p.undoHash)).status).toBe("undone");
+    expect(await readFile(s.target)).toEqual(s.targetBefore);
+    expect(await readFile(s.destination)).toEqual(s.destinationBefore);
+    expect((await lstat(s.destination)).mode & 0o777).toBe(0o600);
+    expect((await readTargetRegistration(s.runtime, agent))!.recordHash).not.toBe(registrationAfter);
+    expect(await Bun.file(join(s.tx, "undo.applied.json")).exists()).toBe(true);
+    expect(report(s.apply(p.undoHash)).status).toBe("unchanged");
+  } finally { await dispose(s); }
+});
+
+test("a recognized leaf symlink does not authorize an unrelated regular undo destination", async () => {
+  const s = await fixture({ filename: "unrelated.txt" });
+  try {
+    await symlink(s.destination, join(s.home, ".codex", "AGENTS.md"));
+    const before = await Promise.all([s.target, s.destination].map(path => readFile(path)));
+    const registration = (await readTargetRegistration(s.runtime, "codex"))!.recordHash;
+    const result = s.preview();
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain("Completed undo destination is not a recognized instruction path");
+    expect(await Promise.all([s.target, s.destination].map(path => readFile(path)))).toEqual(before);
+    expect((await readTargetRegistration(s.runtime, "codex"))!.recordHash).toBe(registration);
+    expect(await Bun.file(join(s.tx, "undo.started")).exists()).toBe(false);
+    expect(await Bun.file(join(s.tx, "undo.applied.json")).exists()).toBe(false);
+  } finally { await dispose(s); }
+});
 
 async function dispose(s: Awaited<ReturnType<typeof fixture>>) { await rm(s.root, { recursive: true, force: true }); }
 function report(result: { exitCode: number; stderr: Uint8Array; stdout: Uint8Array }) {
