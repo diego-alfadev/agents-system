@@ -38,11 +38,12 @@ async function fixture(options: { absent?: boolean; mode?: string; filename?: st
   const env = { ...process.env, HOME: home, GENTLESMITH_HOME: runtime, PATH: "" };
   const command = [process.execPath, "run", join(repo, "bin", "distribute.ts")];
   const run = (args: string[]) => Bun.spawnSync({ cmd: [...command, ...args], cwd: options.workspaceAlias ? workspace : root, env, stdout: "pipe", stderr: "pipe" });
-  const forwardPreview = run(["v1", "preview", "--profile", profile, "--target", agent, "--json"]);
+  const previewForward = () => run(["v1", "preview", "--profile", profile, "--target", agent, "--json"]);
+  const forwardPreview = previewForward();
   expect([forwardPreview.exitCode, forwardPreview.stderr.toString()]).toEqual([0, ""]);
   const transaction = JSON.parse(forwardPreview.stdout.toString()).previewHash as string;
   expect(transaction).toMatch(/^[a-f0-9]{64}$/);
-  const forward = () => run(["v1", "apply", "--profile", profile, "--target", agent, "--preview-hash", transaction, "--apply", "--json"]);
+  const forward = (json = true) => run(["v1", "apply", "--profile", profile, "--target", agent, "--preview-hash", transaction, "--apply", ...(json ? ["--json"] : [])]);
   const applied = forward();
   expect([applied.exitCode, applied.stderr.toString()]).toEqual([0, ""]);
   const tx = join(runtime, "transactions", "profile-v1", "completed", `${agent}-${transaction}`);
@@ -50,7 +51,7 @@ async function fixture(options: { absent?: boolean; mode?: string; filename?: st
   const preview = () => run([...flags, "--json"]);
   const apply = (hash: string) => run([...flags, "--apply", "--expect-undo-sha", hash, "--json"]);
   return { root, runtime, home, bundle, destination, target, targetBefore, destinationBefore, transaction, tx, flags,
-    env, command, run, forward, preview, apply };
+    env, command, run, forward, forwardPreview, previewForward, applied, preview, apply };
 }
 
 test.each(["claude", "codex"] as const)("public %s undo accepts an aliased workspace directory and restores exact state", async agent => {
@@ -94,6 +95,49 @@ function report(result: { exitCode: number; stderr: Uint8Array; stdout: Uint8Arr
   expect([result.exitCode, Buffer.from(result.stderr).toString()]).toEqual([0, ""]);
   return JSON.parse(Buffer.from(result.stdout).toString());
 }
+
+test("forward JSON offers an exact JSON apply without changing the legacy command", async () => {
+  const s = await fixture({ agent: "claude", workspaceAlias: true });
+  try {
+    const p = report(s.forwardPreview);
+    const legacy = `gentlesmith v1 apply --profile '${p.manifest}' --target 'claude' --preview-hash '${s.transaction}' --apply`;
+    expect(p.nextAction).toBe(legacy);
+    expect(p.nextActionJson).toBe(`${legacy} --json`);
+  } finally { await dispose(s); }
+});
+
+test("apply JSON hands off the completed receipt and inverse preview on apply and replay", async () => {
+  const s = await fixture({ agent: "claude", workspaceAlias: true });
+  try {
+    const a = report(s.applied);
+    expect(a.status).toBe("applied");
+    expect(a.receiptPath).toBe(join(s.tx, "applied.json"));
+    expect(JSON.parse(await readFile(a.receiptPath, "utf8")).previewHash).toBe(s.transaction);
+    expect(a.undoPreviewAction).toBe(`gentlesmith v1 undo 'claude' --transaction '${s.transaction}' --json`);
+    const replay = report(s.forward());
+    expect(replay).toEqual({ status: "unchanged", target: "claude", previewHash: s.transaction,
+      receiptPath: a.receiptPath, undoPreviewAction: a.undoPreviewAction });
+    const human = s.forward(false);
+    expect([human.exitCode, human.stderr.toString(), human.stdout.toString()]).toEqual(
+      [0, "", "Profile v1 unchanged: claude (matching applied receipt)\n"]);
+    expect(await Bun.file(join(s.tx, "undo.started")).exists()).toBe(false);
+  } finally { await dispose(s); }
+});
+
+test("conflicted forward preview exposes no JSON apply action", async () => {
+  const s = await fixture();
+  try {
+    const drifted = Buffer.concat([await readFile(s.target), Buffer.from("\n# deliberate registration drift\n")]);
+    const destination = await readFile(s.destination);
+    await writeFile(s.target, drifted);
+    const p = report(s.previewForward());
+    expect(p.conflicts.length).toBeGreaterThan(0);
+    expect(p.nextActionJson).toBeUndefined();
+    expect(p.nextAction).toBe("Resolve conflicts, then preview again. No binding or destination was changed.");
+    expect(await readFile(s.target)).toEqual(drifted);
+    expect(await readFile(s.destination)).toEqual(destination);
+  } finally { await dispose(s); }
+});
 
 for (const mode of ["managed-block", "prepend"]) {
   test(`public ${mode} undo previews exact inverse, restores bytes/mode/registration and replays`, async () => {

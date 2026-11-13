@@ -338,6 +338,8 @@ Preview is read-only. The hash binds the manifest, referenced artifact bytes, in
 
 If the second step fails, Gentlesmith independently attempts to compensate both resources. After a crash or incomplete compensation, it retains a sealed transaction journal and exact backups under `$GENTLESMITH_HOME/transactions/profile-v1/<target>/` and refuses another apply for that target. Inspect the files, then run `gentlesmith v1 recover --target <target> --apply`. Recovery verifies the journal/backup hashes and current regular-file identities, restores only resources still matching the transaction's intended bytes or their original bytes, and leaves third-party changes untouched. It retains evidence and fails if verification or any restoration fails; resolve those changes manually before retrying recovery. After recovery, preview again for a new hash.
 
+For automation, use the conflict-free JSON preview’s `nextActionJson` after reviewing the preview and obtaining consent. It selects JSON apply output without modifying the existing human-oriented `nextAction`. Successful JSON apply (including a verified replay) returns `receiptPath` for direct reading and `undoPreviewAction` for preparing an inverse preview. Neither field authorizes undo; review the inverse preview separately.
+
 ### Undo one completed deployment
 
 Select the original completed apply's preview hash explicitly; undo never chooses the latest transaction:

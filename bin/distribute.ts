@@ -742,6 +742,7 @@ Primary:
   gentlesmith status             show agent/profile bindings and sync state
   gentlesmith guide [--profile <manifest.yaml>] [--target <installed-name>] [--details]
                                 interactively review/apply one target; optional exact undo
+                                requires an interactive terminal (exits 1 otherwise)
   gentlesmith scan               detect importable agent instruction sources
   gentlesmith coach cleanup      plan source/capability cleanup from scan
   gentlesmith coach cleanup --engines         list supported local engines
@@ -759,7 +760,7 @@ Primary:
 
 Advanced:
   gentlesmith v1 preview --profile <manifest> --target <name> --json
-  gentlesmith v1 apply --profile <manifest> --target <name> --preview-hash <hash> --apply
+  gentlesmith v1 apply --profile <manifest> --target <name> --preview-hash <hash> --apply [--json]
   gentlesmith v1 recover --target <name> --apply
   gentlesmith v1 undo <name> --transaction <hash> [--expect-undo-sha <hash> --apply]
   gentlesmith target adopt <name>
@@ -843,7 +844,8 @@ async function main() {
 
   if (command === "guide") {
     const { runGuide } = await import("./guide");
-    await runGuide(rest, createGuideOperations());
+    const exitCode = await runGuide(rest, createGuideOperations());
+    if (exitCode !== undefined) process.exitCode = exitCode;
     return;
   }
 
@@ -1478,6 +1480,13 @@ async function runProfileV1Recover(args: string[]): Promise<void> {
   else console.log(`Recovered Profile v1 target ${targetName}; preview again before applying.`);
 }
 
+function profileV1ApplyHandoff(target: string, hash: string) {
+  return {
+    receiptPath: join(PATHS.runtimeHome, "transactions", "profile-v1", "completed", `${target}-${hash}`, "applied.json"),
+    undoPreviewAction: `gentlesmith v1 undo ${quotePosixShellArg(target)} --transaction ${quotePosixShellArg(hash)} --json`,
+  };
+}
+
 async function runProfileV1Apply(args: string[], silent = false) {
   if (!args.includes("--apply") || args.includes("--force")) {
     throw new Error("Profile v1 apply requires explicit --apply and does not accept --force.");
@@ -1495,7 +1504,7 @@ async function runProfileV1Apply(args: string[], silent = false) {
   if (await replayProfileV1Transaction(PATHS.runtimeHome, targetName, expectedHash, profilePath)) {
     const report = {status: "unchanged", target: targetName, previewHash: expectedHash};
     if (!silent) {
-      if (args.includes("--json")) console.log(JSON.stringify(report, null, 2));
+      if (args.includes("--json")) console.log(JSON.stringify({ ...report, ...profileV1ApplyHandoff(targetName, expectedHash) }, null, 2));
       else console.log(`Profile v1 unchanged: ${targetName} (matching applied receipt)`);
     }
     return report;
@@ -1538,7 +1547,7 @@ async function runProfileV1Apply(args: string[], silent = false) {
     } });
   const report = { status: unchanged ? "unchanged" : "applied", profile: profile.name, target: targetName, previewHash: hash };
   if (!silent) {
-    if (args.includes("--json")) console.log(JSON.stringify(report, null, 2));
+    if (args.includes("--json")) console.log(JSON.stringify({ ...report, ...profileV1ApplyHandoff(targetName, hash) }, null, 2));
     else console.log(`Profile v1 ${report.status}: ${profile.name} → ${targetName}`);
   }
   return report;
@@ -1722,7 +1731,8 @@ async function runProfileV1Preview(args: string[], silent = false) {
   };
   if (silent) return { ...report, view };
   if (args.includes("--json")) {
-    console.log(JSON.stringify(report, null, 2));
+    const nextActionJson = conflicts.length === 0 && hash ? `${report.nextAction} --json` : undefined;
+    console.log(JSON.stringify({ ...report, nextActionJson }, null, 2));
     return { ...report, view };
   }
   console.log(`Profile v1 preview: ${report.profile} → ${targetName}`);

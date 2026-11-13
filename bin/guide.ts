@@ -147,10 +147,11 @@ async function reviewedAction(ui: GuideUI, view: GuideView, details: boolean, in
 }
 
 /** Coordinates existing operations only. Prompts never replace engine authority. */
-export async function runGuide(args: string[], operations: GuideOperations, ui: GuideUI = terminal): Promise<void> {
+export async function runGuide(args: string[], operations: GuideOperations, ui: GuideUI = terminal): Promise<void | 1> {
   const selected = selections(args), details = selected.details === true;
   if (!ui.tty) {
-    ui.write("The guide requires an interactive terminal. No files were changed. Inspect with `gentlesmith status`; review deployment separately with `gentlesmith v1 preview --profile <manifest.yaml> --target <installed-name>` (that command persists preview bookkeeping)."); return;
+    ui.write("The guide requires an interactive terminal. No files were changed. Inspect with `gentlesmith status`; review deployment separately with `gentlesmith v1 preview --profile <manifest.yaml> --target <installed-name>` (that command persists preview bookkeeping).");
+    return 1;
   }
   if (typeof ui.chooseAction !== "function") throw Error("This guide UI requires explicit action menus; no automatic approval is available.");
   let previewAllowed = false, adopted = false, deploymentCompleted = false, undoCompleted = false;

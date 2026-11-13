@@ -506,7 +506,8 @@ describe("guided real v1 operations in isolated fixtures", () => {
       const before = await inventory(f.root);
       const result = Bun.spawnSync({ cmd: [process.execPath, "run", join(repo, "bin/distribute.ts"), "guide", "--target", "codex", "--profile", f.profile],
         env: { HOME: f.home, GENTLESMITH_HOME: f.runtime, PATH: "", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "" }, stdout: "pipe", stderr: "pipe" });
-      expect(result.exitCode).toBe(0);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout.toString()).toContain("The guide requires an interactive terminal. No files were changed.");
       expect(await inventory(f.root)).toEqual(before);
       expect(real(f, [false]).exitCode).toBe(0);
       expect(await inventory(f.root)).toEqual(before);
