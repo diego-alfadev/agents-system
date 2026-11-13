@@ -124,6 +124,42 @@ test("apply JSON hands off the completed receipt and inverse preview on apply an
   } finally { await dispose(s); }
 });
 
+test("JSON undo hands off its exact sealed receipt without changing the legacy action", async () => {
+  const s = await fixture();
+  try {
+    const p = report(s.preview());
+    const legacy = `gentlesmith v1 undo 'codex' --transaction '${s.transaction}' --apply --expect-undo-sha '${p.undoHash}'`;
+    expect(p.nextAction).toBe(legacy);
+    expect(p.nextActionJson).toBe(`${legacy} --json`);
+    expect(p.receiptPath).toBeUndefined();
+    const a = report(s.run(p.nextActionJson.replace(/^gentlesmith /, "").split(" ").map((arg: string) => arg.replace(/^'|'$/g, ""))));
+    expect(a.status).toBe("undone");
+    expect(a.nextActionJson).toBeUndefined();
+    expect(a.receiptPath).toBe(join(s.tx, "undo.applied.json"));
+    const sealed = JSON.parse(await readFile(a.receiptPath, "utf8"));
+    expect(sealed.sha256).toBe(new Bun.CryptoHasher("sha256").update(JSON.stringify(sealed.payload)).digest("hex"));
+    expect(sealed.payload.transactionHash).toBe(s.transaction);
+    expect(sealed.payload.undoHash).toBe(p.undoHash);
+    expect(await readFile(s.destination)).toEqual(s.destinationBefore);
+    expect(await readFile(s.target)).toEqual(s.targetBefore);
+    const replay = report(s.apply(p.undoHash));
+    expect([replay.status, replay.receiptPath]).toEqual(["unchanged", a.receiptPath]);
+    expect(await readFile(replay.receiptPath, "utf8")).toBe(await readFile(a.receiptPath, "utf8"));
+    const noApply = report(s.preview());
+    expect(noApply.receiptPath).toBeUndefined();
+    expect(noApply.nextActionJson).toBeUndefined();
+    const human = s.run([...s.flags, "--apply", "--expect-undo-sha", p.undoHash]);
+    expect([human.exitCode, human.stderr.toString(), human.stdout.toString()]).toEqual([0, "",
+      `Profile v1 undo unchanged: codex\nTransaction: ${s.transaction}\nUndo hash: ${p.undoHash}\nDestination: ${s.destination}\nRestore destination: bytes\nExact completed undo verified. Original backups and undo evidence are retained.\n`]);
+    await writeFile(a.receiptPath, "{}");
+    const invalid = s.apply(p.undoHash);
+    expect(invalid.exitCode).not.toBe(0);
+    expect(invalid.stdout.toString()).toBe("");
+    expect(await readFile(s.destination)).toEqual(s.destinationBefore);
+    expect(await readFile(s.target)).toEqual(s.targetBefore);
+  } finally { await dispose(s); }
+});
+
 test("conflicted forward preview exposes no JSON apply action", async () => {
   const s = await fixture();
   try {

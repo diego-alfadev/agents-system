@@ -686,7 +686,7 @@ async function readSealedUndo(path: string): Promise<{ bytes: Buffer; payload: a
 /** No partial-undo resume: once started, only a validated terminal receipt can replay. */
 export async function undoCompletedProfileV1Transaction(args: UndoArguments): Promise<{
   status: "preview" | "undone" | "unchanged"; target: string; transactionHash: string; undoHash: string;
-  previewPath: string; destination: string; restoreDestination: "bytes" | "absent";
+  previewPath: string; destination: string; restoreDestination: "bytes" | "absent"; receiptPath?: string;
 }> {
   const { runtimeHome, targetName: name, transactionHash: hash } = args;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name) || !validDigest(hash)
@@ -697,7 +697,8 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
     await args.validateScope(resources);
     if ((await snapshotRegular(join(tx, "rollback.started"), true)).exists) throw new Error("Coach rollback evidence cannot authorize public v1 undo.");
     const started = await snapshotRegular(join(tx, "undo.started"), true);
-    const terminal = await snapshotRegular(join(tx, "undo.applied.json"), true);
+    const receiptPath = join(tx, "undo.applied.json");
+    const terminal = await snapshotRegular(receiptPath, true);
     const previewPath = (undoHash: string) => join(runtimeHome, "previews", "profile-v1-undo", `${name}-${hash}-${undoHash}.json`);
     const result = (status: "preview" | "undone" | "unchanged", undoHash: string) => ({ status, target: name,
       transactionHash: hash, undoHash, previewPath: previewPath(undoHash), destination: j.destination,
@@ -727,7 +728,7 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
         || JSON.stringify([...resources.sources, resources.target, resources.destination].map(signature)) !== JSON.stringify(receipt.files)
         || !registration || registration.recordHash !== receipt.registrationSha256
         || (args.apply && args.expectedUndoHash !== receipt.undoHash)) throw new Error("Restored Profile v1 undo receipt/resource/registration drift.");
-      return result("unchanged", receipt.undoHash);
+      return { ...result("unchanged", receipt.undoHash), receiptPath };
     }
     if (!await replayProfileV1Transaction(runtimeHome, name, hash, j.sources[0]!.path)) throw new Error("Missing exact completed Profile v1 apply.");
     const authority = await args.authorize(resources);
@@ -790,9 +791,9 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
     const receipt = { version: 1, target: name, transactionHash: hash, undoHash, previewSha256: digest(previewBytes),
       assets: assets.map(signature), files: [...resources.sources, restoredTarget, restoredDestination].map(signature),
       registrationSha256: digest(registration) };
-    await durableWrite(join(tx, "undo.applied.json"), sealedUndoBytes(receipt), 0o600);
+    await durableWrite(receiptPath, sealedUndoBytes(receipt), 0o600);
     await syncDir(tx);
-    return result("undone", undoHash);
+    return { ...result("undone", undoHash), receiptPath };
   };
   return args.apply ? withTargetRegistrationLock(runtimeHome, execute) : execute();
 }

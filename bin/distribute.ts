@@ -762,7 +762,7 @@ Advanced:
   gentlesmith v1 preview --profile <manifest> --target <name> --json
   gentlesmith v1 apply --profile <manifest> --target <name> --preview-hash <hash> --apply [--json]
   gentlesmith v1 recover --target <name> --apply
-  gentlesmith v1 undo <name> --transaction <hash> [--expect-undo-sha <hash> --apply]
+  gentlesmith v1 undo <name> --transaction <hash> [--expect-undo-sha <hash> --apply] [--json]
   gentlesmith target adopt <name>
                                 preview registration of an existing definition
     --confirm-preview-hash <sha256> --apply
@@ -1354,8 +1354,13 @@ async function runProfileV1Undo(args: string[], silent = false) {
   const nextAction = report.status === "preview"
     ? `gentlesmith v1 undo ${quotePosixShellArg(name)} --transaction ${quotePosixShellArg(transactionHash)} --apply --expect-undo-sha ${quotePosixShellArg(report.undoHash)}`
     : "Exact completed undo verified. Original backups and undo evidence are retained.";
-  if (silent) return { ...report, view };
-  if (seen.has("--json")) console.log(JSON.stringify({ ...report, nextAction }, null, 2));
+  const { receiptPath, ...undo } = report;
+  if (silent) return { ...undo, view };
+  if (seen.has("--json")) console.log(JSON.stringify({
+    ...undo, nextAction,
+    ...(report.status === "preview" ? { nextActionJson: `${nextAction} --json` } : {}),
+    ...(seen.has("--apply") && receiptPath ? { receiptPath } : {}),
+  }, null, 2));
   else {
     console.log(`Profile v1 undo ${report.status}: ${name}`);
     console.log(`Transaction: ${transactionHash}\nUndo hash: ${report.undoHash}\nDestination: ${report.destination}`);
