@@ -724,7 +724,7 @@ Primary:
   gentlesmith export             review/share a profile package
   gentlesmith export --public    fail if the profile is not safe for public sharing
   retired target writer    preview profile switch (writes only with --apply)
-  gentlesmith status             show agent/profile bindings and sync state
+  gentlesmith status [--json]    observe desired/live own-region state; read-only
   gentlesmith guide [--profile <manifest.yaml>] [--target <installed-name>] [--details]
                                 interactively review/apply one target; optional exact undo
                                 requires an interactive terminal (exits 1 otherwise)
@@ -741,7 +741,7 @@ Primary:
                                 explicit audited exception for generated sources
     --dry-run                   preview without a draft or audit receipt
     --force                     rejected; does not bypass import ownership
-  gentlesmith browse             guided cockpit for forge/review/export/apply
+  gentlesmith browse             guided cockpit for forge/review/export
 
 Advanced:
   gentlesmith v1 preview --profile <manifest> --target <name> --json
@@ -760,7 +760,7 @@ Advanced:
   gentlesmith forge --from-agents AGENTS.md  modularize existing agent instructions
   gentlesmith patch              create a profile patch bundle
   gentlesmith sync (read-only)     render current low-level target bindings
-  gentlesmith v1 ...             experimental profile v1 assimilate/inspect/render tools
+  gentlesmith v1 ...             experimental profile v1 compare/inspect/render tools
   gentlesmith target ...         manage installed target definitions
   gentlesmith skills ...         discover/list/reference/install skills explicitly
   gentlesmith init               deterministic runtime bootstrap
