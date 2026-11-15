@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, realpath, unlink, writeFile, lstat } from "node:fs/promises";
+import { readdir, readFile, realpath, writeFile, lstat } from "node:fs/promises";
 import { existsSync, realpathSync, type Stats } from "node:fs";
 import { basename, dirname, join, isAbsolute, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -9,7 +9,7 @@ import { parse as parseYAML, isMap, isScalar, parseDocument } from "yaml";
 import { renderManagedMarkdown } from "../src/adapters/markdown-managed-block";
 import { loadProfileManifest } from "../src/domain/profile";
 import { buildResourceGraph } from "../src/domain/resource-graph";
-import { BLOCK_START, BLOCK_END, FRAGMENT_MARKER_PREFIX, PACKAGE_ROOT, listInstalledTargets, listLocalProfiles, loadProfile, migrateRuntimeState, resolveFragmentPath, resolveRuntimePaths, resolveUserPath, writeRuntimeFile, type NamedTarget, type ProfileSpec, type TargetSpec, loadInstalledTarget } from "./runtime";
+import { BLOCK_START, BLOCK_END, FRAGMENT_MARKER_PREFIX, PACKAGE_ROOT, listInstalledTargets, listLocalProfiles, loadProfile, resolveFragmentPath, resolveRuntimePaths, resolveUserPath, writeRuntimeFile, type NamedTarget, type ProfileSpec, type TargetSpec, loadInstalledTarget } from "./runtime";
 import { runTarget } from "./target";
 import { planOpenCodeProfiles, summarizeOpenCodeProfilesPlan } from "./opencode";
 import { homedir } from "node:os";
@@ -405,21 +405,6 @@ async function persistRendered(plan: RenderPlan) {
   await writeRuntimeFile(join(PATHS.renderedDir, `${plan.targetName}.md`), plan.finalContent);
 }
 
-async function applyPlan(plan: RenderPlan) {
-  if (plan.changeType === "noop") return;
-  await mkdir(dirname(plan.destinationResolved), { recursive: true });
-  await writeFile(plan.destinationResolved, plan.finalContent, "utf8");
-}
-
-async function applyPerFragmentPlan(plan: PerFragmentPlan) {
-  if (plan.operations.length === 0) return;
-  await mkdir(plan.destinationDir, { recursive: true });
-  for (const op of plan.operations) {
-    if (op.kind === "delete") await unlink(op.path);
-    else await writeFile(op.path, op.content!, "utf8");
-  }
-}
-
 async function buildOpenCodeProfileInputs(agentName: string, requiredProfileName?: string) {
   const localProfiles = await listLocalProfiles(PATHS);
   const names = new Set<string>(localProfiles.map((profile) => profile.name));
@@ -779,7 +764,6 @@ Advanced:
   gentlesmith target ...         manage installed target definitions
   gentlesmith skills ...         discover/list/reference/install skills explicitly
   gentlesmith init               deterministic runtime bootstrap
-  gentlesmith migrate            import legacy local state
   gentlesmith update             update a git-clone install
   gentlesmith --version [--json] print installed version or bounded package/entrypoint identity
 `);
@@ -802,24 +786,6 @@ async function printVersion(json = false): Promise<void> {
     entrypointSha256: createHash("sha256").update(await readFile(entrypoint)).digest("hex"),
     sourceRevision: "unknown",
   }, null, 2));
-}
-
-async function runMigrate(): Promise<void> {
-  const before = new Set((await listInstalledTargets(PATHS)).map((target) => target.name));
-  const report = await migrateRuntimeState(PATHS);
-  const after = await listInstalledTargets(PATHS);
-  const added = after.map((target) => target.name).filter((name) => !before.has(name));
-
-  if (report.alreadyMigrated) {
-    console.log("Runtime migration already completed.");
-    return;
-  }
-
-  console.log("Runtime migration completed.");
-  if (added.length > 0) {
-    console.log("Installed targets detected from existing overlays:");
-    for (const name of added) console.log("  " + name);
-  }
 }
 
 /** The guide shares these exact CLI planning/authority/transaction bodies. */
@@ -919,10 +885,6 @@ async function main() {
   if (command === "browse") {
     const { runBrowse } = await import("./browse");
     await runBrowse();
-    return;
-  }
-  if (command === "migrate") {
-    await runMigrate();
     return;
   }
   if (command === "update") {
