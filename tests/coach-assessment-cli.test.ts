@@ -182,4 +182,73 @@ describe("coach assessment CLI", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  test("preserves generated output when strict assessment validation fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-assess-invalid-"));
+    const home = join(root, "home");
+    const workspace = join(root, "workspace");
+    const fakeBin = join(root, "bin");
+    const outDir = join(root, "assessment");
+    const rawProposal = JSON.stringify({
+      schemaVersion: 1,
+      assessment: {
+        executiveAssessment: "GENTLESMITH_PROBE_OK",
+        confirmedCurrentState: "wrong nesting",
+      },
+    });
+
+    try {
+      await mkdir(join(home, ".gentlesmith"), { recursive: true });
+      await mkdir(workspace, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await Bun.write(join(home, ".gentlesmith", "engine.yaml"), [
+        "engine: opencode",
+        "model: opencode/test-model",
+        "posture: balanced",
+        "risk: standard",
+        "configuredAt: 2026-06-13T00:00:00.000Z",
+        "",
+      ].join("\n"));
+      const fakeOpenCode = join(fakeBin, "opencode");
+      const openCodeOutput = Buffer.from(JSON.stringify({
+        type: "text",
+        part: { type: "text", text: rawProposal },
+      })).toString("base64");
+      await Bun.write(fakeOpenCode, [
+        "#!/bin/sh",
+        `printf '%s' '${openCodeOutput}' | base64 -d`,
+        "printf '\\n'",
+        "",
+      ].join("\n"));
+      await chmod(fakeOpenCode, 0o755);
+
+      const result = Bun.spawnSync({
+        cmd: [
+          "bun", "run", join(import.meta.dir, "..", "bin", "distribute.ts"),
+          "coach", "assess",
+          "--current", "One copied global setup",
+          "--goal", "One portable modular core",
+          "--no-profiles",
+          "--out", outDir,
+        ],
+        cwd: workspace,
+        env: {
+          ...process.env,
+          HOME: home,
+          GENTLESMITH_HOME: join(home, ".gentlesmith"),
+          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+
+      expect(result.exitCode).not.toBe(0);
+      const saved = await readFile(join(outDir, "agent-proposal.md"), "utf8");
+      expect(saved).toContain(rawProposal);
+      expect(saved).toContain("Validation error:");
+      expect(saved).not.toContain("# Assessment not generated");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

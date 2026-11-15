@@ -6,6 +6,10 @@ import { parse as parseYAML, stringify as stringifyYAML } from "yaml";
 import { renderManagedMarkdown } from "../adapters/markdown-managed-block";
 import type { ArtifactDocument, ArtifactType, Privacy } from "../domain/artifact";
 import { buildResourceGraph } from "../domain/resource-graph";
+import {
+  findMarkdownH2Sections,
+  normalizeMarkdownH2Heading,
+} from "../domain/markdown-h2-sections";
 import type {
   ProfileCapabilityRef,
   ProfileCapabilityType,
@@ -14,6 +18,13 @@ import type {
 } from "../domain/profile";
 import { discoverSkills, type SkillHit } from "./discover-skills";
 import type { CapabilityCandidate, ScanSetupResult } from "./scan-setup";
+import type { AssessmentEnvironmentEvidence } from "./assessment-evidence";
+import type { AssessmentIntent } from "./harness-assessment";
+import {
+  buildAssessmentSynthesisEvidence,
+  validateAssessmentProfileSynthesis,
+  type AssessmentProfileSynthesisV1,
+} from "./assessment-profile-synthesis";
 import {
   writeAssimilatedProfileBundle,
   type AssimilatedArtifact,
@@ -28,17 +39,9 @@ interface LegacyProfile {
 }
 
 interface AssessmentContext {
-  intent?: {
-    desiredState?: string;
-  };
+  intent?: AssessmentIntent;
   scan: ScanSetupResult;
-  environmentEvidence?: {
-    instructionOwnership?: Array<{
-      path: string;
-      evidenceClass: "live-instruction" | "rendered-preview";
-      personaOwners: string[];
-    }>;
-  };
+  environmentEvidence?: AssessmentEnvironmentEvidence;
 }
 
 export interface CreateProfileDraftInput {
@@ -52,6 +55,7 @@ export interface CreateProfileDraftInput {
 }
 
 export interface ProfileDraftResult {
+  draftSource: "assessment-synthesis" | "legacy-fallback";
   manifestPath: string;
   wroteFiles: boolean;
   liveFilesChanged: false;
@@ -122,6 +126,8 @@ export async function createProfileDraftFromAssessment(
   requireSafeName(input.draftName, "draftName");
   const context = await loadAssessmentContext(input.assessmentDir);
   for (const capability of context.scan.capabilities) requireSafeTarget(capability.target);
+  const synthesis = await loadAssessmentSynthesis(input.assessmentDir, context);
+  if (synthesis) return createSynthesizedProfileDraft(input, context, synthesis);
   const profile = await loadLegacyProfile(input.runtimeHome, input.packageRoot, input.profileName);
   const stageDir = `${input.outDir}.tmp-${process.pid}-${crypto.randomUUID()}`;
   const writeDir = input.dryRun ? input.outDir : stageDir;
@@ -203,7 +209,19 @@ export async function createProfileDraftFromAssessment(
         homeDir: context.scan.homeDir,
       });
       await writeDraftReview(join(writeDir, "draft-review.json"), {
+        draftSource: "legacy-fallback",
         sourceProfile: profile.name,
+        ...(profile.include.includes("persona/jarvis") ? {
+          desiredPersonaProof: {
+            schemaVersion: 1,
+            authority: "legacy-source-ref",
+            sourceRef: "persona/jarvis",
+            artifactRef: "artifacts/context/persona/jarvis.md",
+            sourceBodySha256: createHash("sha256").update(
+              artifacts.find(({ ref }) => ref === "artifacts/context/persona/jarvis.md")!.document.body,
+            ).digest("hex"),
+          },
+        } : {}),
         desiredState: context.intent?.desiredState,
         targets,
         capabilities: capabilities.map(({ id, type, provider, ownership, portability, targets }) => ({
@@ -231,6 +249,7 @@ export async function createProfileDraftFromAssessment(
   }
 
   return {
+    draftSource: "legacy-fallback",
     manifestPath,
     wroteFiles: !input.dryRun,
     liveFilesChanged: false,
@@ -258,6 +277,176 @@ export async function createProfileDraftFromAssessment(
   };
 }
 
+interface ValidatedAssessmentSynthesis {
+  value: AssessmentProfileSynthesisV1;
+  profileDigest: string;
+  assessmentDigest: string;
+}
+
+async function loadAssessmentSynthesis(
+  assessmentDir: string,
+  context: AssessmentContext,
+): Promise<ValidatedAssessmentSynthesis | undefined> {
+  if (!context.intent) return undefined;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(join(assessmentDir, "assessment.json"), "utf8"));
+  } catch {
+    return undefined;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const assessment = raw as Record<string, unknown>;
+  if (!assessment.profileSynthesis || typeof assessment.profileSynthesisDigest !== "string" ||
+    (Array.isArray(assessment.synthesisDiagnostics) && assessment.synthesisDiagnostics.length > 0)) return undefined;
+  const evidence = buildAssessmentSynthesisEvidence(context.scan, context.intent, context.environmentEvidence);
+  const validated = validateAssessmentProfileSynthesis(
+    assessment.profileSynthesis,
+    evidence,
+  );
+  if (!validated.synthesis || validated.digest !== assessment.profileSynthesisDigest) return undefined;
+  const fields = ["executiveAssessment", "facts", "inferences", "actions", "unknowns", "optionalProfileSuggestions"];
+  const structured = Object.fromEntries(fields.flatMap((key) => key in assessment ? [[key, assessment[key]]] : []));
+  const assessmentDigest = createHash("sha256").update(canonical({
+    schemaVersion: 1, assessment: structured, profileSynthesis: validated.synthesis,
+    evidence: { intent: context.intent, allowlists: evidence, authority: frozenEvidence(context) },
+  })).digest("hex");
+  return { value: validated.synthesis, profileDigest: validated.digest, assessmentDigest };
+}
+
+async function createSynthesizedProfileDraft(
+  input: CreateProfileDraftInput,
+  context: AssessmentContext,
+  synthesis: ValidatedAssessmentSynthesis,
+): Promise<ProfileDraftResult> {
+  const stageDir = `${input.outDir}.tmp-${process.pid}-${crypto.randomUUID()}`;
+  const writeDir = input.dryRun ? input.outDir : stageDir;
+  const artifacts = synthesis.value.artifacts.map((artifact) => compileSynthesisArtifact(writeDir, artifact));
+  const capabilities = compileSynthesisCapabilities(synthesis.value.capabilityRefs, context.scan);
+  const skills = compileSynthesisSkills(synthesis.value.skillRefs, context.scan);
+  const targets = synthesis.value.targets.map(requireSafeTarget);
+  const manifest: ProfileManifestV1 = {
+    schemaVersion: 1,
+    name: input.draftName,
+    description: synthesis.value.description,
+    artifacts: synthesis.value.artifacts.map((artifact, index) => ({ ref: artifacts[index].ref, exposure: artifact.exposure })),
+    ...(capabilities.length ? { capabilities } : {}),
+    ...(skills.length ? { skills } : {}),
+    ...(targets.length ? { targets: Object.fromEntries(targets.map((target) => [target, { adapter: "markdown-managed-block" }])) } : {}),
+  };
+  const manifestPath = join(input.outDir, "gentlesmith.profile.yaml");
+  const previews = targets.map((target) => ({ target, path: join(input.outDir, "previews", `${target}.md`) }));
+  if (!input.dryRun) {
+    if (existsSync(input.outDir)) throw new Error(`Refusing to overwrite existing draft directory: ${input.outDir}`);
+    await assertNoSymlinkedOutputAncestors(input.outDir);
+    await mkdir(dirname(input.outDir), { recursive: true });
+    try {
+      await writeAssimilatedProfileBundle({
+        manifest, manifestPath: join(writeDir, "gentlesmith.profile.yaml"),
+        manifestContent: stringifyYAML(manifest, { lineWidth: 0 }), artifacts, skipped: [], warnings: [],
+      });
+      const graph = await buildResourceGraph(manifest, { baseDir: writeDir });
+      await writeTargetPreviews(previews.map(({ target }) => ({ target, path: join(writeDir, "previews", `${target}.md`) })), graph);
+      const artifactEvidence = synthesis.value.artifacts.map((artifact, index) => ({
+        id: artifact.id, ref: artifacts[index].ref, evidenceRefs: artifact.evidenceRefs,
+      }));
+      const evidenceRefs = Array.from(new Set([
+        ...artifactEvidence.flatMap(({ evidenceRefs }) => evidenceRefs),
+        ...synthesis.value.capabilityRefs, ...synthesis.value.skillRefs,
+        ...targets.map((target) => `target:${target}`),
+      ])).sort();
+      await writeDraftReview(join(writeDir, "draft-review.json"), {
+        draftSource: "assessment-synthesis", assessmentDigest: synthesis.assessmentDigest,
+        profileSynthesisDigest: synthesis.profileDigest,
+        evidenceRefs, artifactEvidence, targets, capabilities, skills,
+        previews: targets.map((target) => ({ target, path: `previews/${target}.md` })),
+        migrationPreviews: [], appliedChanges: false,
+      });
+      await rename(writeDir, input.outDir);
+    } catch (error) {
+      await rm(writeDir, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  return {
+    draftSource: "assessment-synthesis", manifestPath, wroteFiles: !input.dryRun, liveFilesChanged: false,
+    targets, previews, migrationPreviews: [],
+    artifacts: artifacts.map(({ ref, document }) => ({ ref, type: document.frontmatter.type, privacy: document.frontmatter.privacy ?? "private" })),
+    capabilities: capabilities.map(({ id, type, provider, ownership, portability, targets }) => ({ id, type, provider, ownership, portability, targets: targets ?? [] })),
+    skills, unassignedCapabilities: [], capabilityReview: [], personaReview: [], migrationReadiness: [],
+  };
+}
+
+function compileSynthesisArtifact(
+  outDir: string,
+  artifact: AssessmentProfileSynthesisV1["artifacts"][number],
+): AssimilatedArtifact {
+  const ref = posix.join("artifacts", artifactFolder(artifact.type), `${artifact.id}.md`);
+  const frontmatter = {
+    name: artifact.id, type: artifact.type, description: artifact.description,
+    privacy: artifact.privacy, ...(artifact.tags ? { tags: artifact.tags } : {}),
+    ...(artifact.requires ? { requires: artifact.requires } : {}),
+  };
+  const body = artifact.body.trimEnd();
+  return {
+    ref, path: join(outDir, ...ref.split("/")),
+    document: { ref, frontmatter, body, warnings: [] },
+    content: ["---", stringifyYAML(frontmatter, { lineWidth: 0 }).trim(), "---", "", body, ""].join("\n"),
+  };
+}
+
+function compileSynthesisCapabilities(refs: string[], scan: ScanSetupResult): ProfileCapabilityRef[] {
+  const grouped = new Map<string, ProfileCapabilityRef>();
+  for (const ref of refs) {
+    const candidate = scan.capabilities.find((item) => `capability:${item.target}:${item.kind}:${item.id}` === ref)!;
+    const type = capabilityTypeFor(candidate.kind);
+    const current = grouped.get(candidate.id);
+    if (current && current.type !== type) throw new Error(`Synthesis capability ${candidate.id} has conflicting types.`);
+    if (current) current.targets = [...new Set([...(current.targets ?? []), candidate.target])].sort();
+    else grouped.set(candidate.id, {
+      id: candidate.id, type, description: `Frozen assessment evidence for ${candidate.id}.`,
+      privacy: "private", targets: [candidate.target],
+    });
+  }
+  return [...grouped.values()].sort((left, right) => left.id.localeCompare(right.id));
+}
+
+function compileSynthesisSkills(refs: string[], scan: ScanSetupResult): ProfileSkillRef[] {
+  const grouped = new Map<string, ProfileSkillRef>();
+  for (const ref of refs) {
+    const skill = (scan.skills ?? []).find((item) => `skill:${item.source}:${item.name}` === ref)!;
+    const target = skillTarget(skill.source);
+    const current = grouped.get(skill.name);
+    if (current && target) current.targets = [...new Set([...(current.targets ?? []), target])].sort();
+    else if (!current) grouped.set(skill.name, {
+      id: skill.name, description: `Frozen assessment evidence for ${skill.name}.`,
+      privacy: "private", ...(target ? { targets: [target] } : {}),
+    });
+  }
+  return [...grouped.values()].sort((left, right) => left.id.localeCompare(right.id));
+}
+
+function canonical(value: unknown): string {
+  if (typeof value === "string") return JSON.stringify(value.replace(/\r\n?/g, "\n"));
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") return `{${Object.entries(value as Record<string, unknown>)
+    .sort(([left], [right]) => left.localeCompare(right)).map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
+  return JSON.stringify(value);
+}
+
+const UNORDERED_EVIDENCE = new Set(["backups", "candidates", "capabilities", "fingerprints", "installedAgents", "instructionOwnership", "items", "markers", "notes", "personaOwners", "profiles", "renderedOutputs", "skills", "targets", "warnings"]);
+function frozenEvidence(value: unknown, parent = ""): unknown {
+  if (Array.isArray(value)) {
+    const items = value.map((item) => frozenEvidence(item, parent));
+    return UNORDERED_EVIDENCE.has(parent) ? items.sort((left, right) => canonical(left).localeCompare(canonical(right))) : items;
+  }
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).flatMap(([key, item]) =>
+    /^(?:cwd|homeDir|path|sourcePath|root|statePath|manifestPath|evidencePath|destination|resolvedDestination|relevantPaths)$/i.test(key) ||
+    /^(?:timestamp|(?:created|captured|updated|started|finished)At|(?:run)?duration(?:Ms)?|elapsed(?:Ms)?)$/i.test(key)
+      ? [] : [[key, frozenEvidence(item, key)]],
+  ));
+}
+
 async function buildMigrationPreviewPlans(
   personaReview: PersonaReviewItem[],
   homeDir: string,
@@ -267,7 +456,7 @@ async function buildMigrationPreviewPlans(
   for (const item of personaReview) {
     const sourcePath = await resolveSafeLiveInstructionPath(homeDir, item.path);
     const currentBytes = await readFile(sourcePath);
-    const current = currentBytes.toString("utf8");
+    const current = decodeValidUtf8(currentBytes, sourcePath);
     const hasOwnedPersonaBlock =
       /<!-- gentle-ai:persona -->[\s\S]*?<!-- \/gentle-ai:persona -->/.test(current);
     const canDecomposeUnmarkedPersona =
@@ -294,7 +483,11 @@ async function writeOwnershipMigrationPreviews(input: {
 
   for (const preview of input.previews) {
     const sourcePath = await resolveSafeLiveInstructionPath(input.homeDir, preview.sourcePath);
-    const current = await readFile(sourcePath, "utf8");
+    const currentBytes = await readFile(sourcePath);
+    if (createHash("sha256").update(currentBytes).digest("hex") !== preview.sourceSha256) {
+      throw new Error(`Migration source changed while drafting ${preview.target} preview.`);
+    }
+    const current = decodeValidUtf8(currentBytes, sourcePath);
     const rendered = renderManagedMarkdown({ graph: input.graph, targetName: preview.target }).content.trim();
     const ownedBlock = [
       "<!-- gentle-ai-overlay:gentlesmith -->",
@@ -302,21 +495,23 @@ async function writeOwnershipMigrationPreviews(input: {
       "<!-- /gentle-ai-overlay:gentlesmith -->",
     ].join("\n");
     const withoutOwnedBlocks = current
-      .replace(/<!-- gentle-ai-overlay:gentlesmith -->[\s\S]*?<!-- \/gentle-ai-overlay:gentlesmith -->/g, "")
-      .replace(/<!-- gentle-ai:persona -->[\s\S]*?<!-- \/gentle-ai:persona -->/g, "");
+      .replace(/<!-- gentle-ai-overlay:gentlesmith -->[\s\S]*?<!-- \/gentle-ai-overlay:gentlesmith -->/g, "");
     const hasRemainingGentlemanPersona = withoutOwnedBlocks
       .toLowerCase()
       .includes(GENTLEMAN_PERSONA_FINGERPRINT.toLowerCase());
     const preserved = (
-      preview.strategy === "section-aware-persona" || hasRemainingGentlemanPersona
+      preview.strategy === "section-aware-persona" && hasRemainingGentlemanPersona
         ? decomposeUnmarkedGentlemanPersona(withoutOwnedBlocks)
         : withoutOwnedBlocks
-    )?.trim();
+    );
     if (preserved === undefined) {
       throw new Error(`Could not safely decompose unmarked persona for ${preview.target}.`);
     }
     const content = [
       `<!-- gentlesmith-migration-preview target=${preview.target} -->`,
+      ...(preview.strategy === "marked-persona"
+        ? ["<!-- Gentle AI persona retained: possible persona collision; retirement requires verified manager contract and explicit preview-bound apply. -->"]
+        : []),
       ownedBlock,
       ...(preserved ? ["", preserved] : []),
       "",
@@ -330,6 +525,14 @@ async function writeOwnershipMigrationPreviews(input: {
   }
 }
 
+function decodeValidUtf8(bytes: Uint8Array, sourcePath: string): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error(`Cannot generate migration preview from ${sourcePath}: source must be valid UTF-8.`);
+  }
+}
+
 function decomposeUnmarkedGentlemanPersona(content: string): string | undefined {
   if (!content.toLowerCase().includes(GENTLEMAN_PERSONA_FINGERPRINT.toLowerCase())) {
     return undefined;
@@ -338,14 +541,12 @@ function decomposeUnmarkedGentlemanPersona(content: string): string | undefined 
   const matches = findMarkdownH2Sections(content);
   if (matches.length === 0) return undefined;
 
-  const retained = [content.slice(0, matches[0].index)];
+  const retained = [content.slice(0, matches[0].start)];
   let removedPersonaSection = false;
   for (let index = 0; index < matches.length; index += 1) {
     const match = matches[index];
-    const start = match.index;
-    const end = matches[index + 1]?.index ?? content.length;
-    const section = content.slice(start, end);
-    const heading = normalizeSectionHeading(match.heading);
+    const section = content.slice(match.start, match.end);
+    const heading = normalizeMarkdownH2Heading(match.heading);
     const isPersonaSection =
       PERSONA_SECTION_HEADINGS.has(heading) || heading === "persona scope";
 
@@ -363,42 +564,6 @@ function decomposeUnmarkedGentlemanPersona(content: string): string | undefined 
     return undefined;
   }
   return decomposed;
-}
-
-function findMarkdownH2Sections(content: string): Array<{ index: number; heading: string }> {
-  const sections: Array<{ index: number; heading: string }> = [];
-  let offset = 0;
-  let fence: { marker: "`" | "~"; length: number } | undefined;
-
-  for (const line of content.match(/[^\n]*(?:\n|$)/g) ?? []) {
-    const withoutNewline = line.replace(/\r?\n$/, "");
-    const fenceMatch = withoutNewline.match(/^\s*(`{3,}|~{3,})/);
-    if (fenceMatch) {
-      const marker = fenceMatch[1][0] as "`" | "~";
-      if (!fence) {
-        fence = { marker, length: fenceMatch[1].length };
-      } else if (
-        fence.marker === marker &&
-        fenceMatch[1].length >= fence.length &&
-        withoutNewline.slice(fenceMatch[0].length).trim() === ""
-      ) {
-        fence = undefined;
-      }
-    } else if (!fence) {
-      const headingMatch = withoutNewline.match(/^##\s+(.+)$/);
-      if (headingMatch) sections.push({ index: offset, heading: headingMatch[1] });
-    }
-    offset += line.length;
-  }
-  return sections;
-}
-
-function normalizeSectionHeading(heading: string): string {
-  return heading
-    .toLowerCase()
-    .replace(/\([^)]*\)/g, "")
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
 }
 
 async function writeTargetPreviews(
@@ -539,6 +704,7 @@ async function promoteLegacyFragment(
   const privacy = privacyFor(sourceRef, isLocal);
   const ref = posix.join("artifacts", artifactFolder(type), `${artifactRelativeRef(type, sourceRef)}.md`);
   const name = basename(sourceRef);
+  const tags = sourceRef === "persona/jarvis" ? ["persona", "jarvis", "default"] : undefined;
   const document: ArtifactDocument = {
     ref,
     frontmatter: {
@@ -546,6 +712,7 @@ async function promoteLegacyFragment(
       type,
       description: `Promoted from legacy fragment ${sourceRef}.`,
       privacy,
+      ...(tags ? { tags } : {}),
     },
     body,
     warnings: [],

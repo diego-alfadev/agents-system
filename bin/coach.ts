@@ -11,8 +11,8 @@ import {
   type CleanupPlan,
 } from "../src/application/coach-cleanup";
 import {
+  AssessmentProposalError,
   buildHarnessAssessmentPrompt,
-  IncompleteAssessmentProposalError,
   runHarnessAssessment,
   writeAssessmentBundle,
   writeFailedAssessmentBundle,
@@ -130,8 +130,10 @@ function readRepeatedFlag(args: string[], flag: string): string[] {
 
 async function runDraftCommand(args: string[]): Promise<void> {
   const assessmentDir = requiredFlag(args, "--from");
-  const profileName = requiredFlag(args, "--profile");
-  const draftName = readFlag(args, "--name") ?? profileName;
+  const requestedName = readFlag(args, "--name");
+  const profileName = readFlag(args, "--profile") ?? requestedName;
+  if (!profileName) throw new Error("Draft requires --name or a legacy --profile.");
+  const draftName = requestedName ?? profileName;
   const outDir = requiredFlag(args, "--out");
   const paths = resolveRuntimePaths();
   const result = await createProfileDraftFromAssessment({
@@ -145,6 +147,7 @@ async function runDraftCommand(args: string[]): Promise<void> {
   });
 
   console.log(result.wroteFiles ? `${titleCase(draftName)} draft ready for review.` : `${titleCase(draftName)} draft preview.`);
+  console.log(`Draft source: ${result.draftSource}`);
   console.log(`Manifest: ${result.manifestPath}`);
   console.log(`Artifacts: ${result.artifacts.length}`);
   console.log(`Profile capabilities: ${result.capabilities.length}`);
@@ -267,7 +270,7 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
       engine: engineId,
       model: options.model,
       error: message,
-      partialProposal: error instanceof IncompleteAssessmentProposalError
+      partialProposal: error instanceof AssessmentProposalError
         ? error.proposal
         : undefined,
     });

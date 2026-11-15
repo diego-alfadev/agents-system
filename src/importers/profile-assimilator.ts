@@ -4,6 +4,7 @@ import { lstat, mkdir, open } from "node:fs/promises";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { stringify as stringifyYAML } from "yaml";
 import type { ArtifactDocument, ArtifactType } from "../domain/artifact";
+import { inspectManagedRegions } from "../domain/managed-regions";
 import type { OwnershipClaim } from "../domain/ownership";
 import type { ProfileCapabilityRef, ProfileManifestV1 } from "../domain/profile";
 import {
@@ -55,6 +56,13 @@ export async function assimilateAgentsMarkdown(
   options: AssimilateAgentsOptions,
 ): Promise<AssimilatedProfileBundle> {
   const { content: source, snapshot } = await readStableImportSource(options.sourcePath);
+  const inspection = inspectManagedRegions(source);
+  if (inspection.classification === "malformed") {
+    const details = inspection.diagnostics
+      .map(({ code, line, column }) => `${code} at ${line}:${column}`)
+      .join(", ");
+    throw new Error(`Refusing to assimilate malformed managed regions from ${options.sourcePath}: ${details}`);
+  }
   const catalog = catalogAgentsMarkdown(source);
   if (catalog.artifacts.length === 0) {
     throw new Error(`No AGENTS.md sections found to assimilate: ${options.sourcePath}`);
