@@ -181,13 +181,17 @@ Supported artifact types:
 
 ## Exposure
 
-Profile references decide how an artifact is rendered:
+The resource graph is the complete validation and inspection model; rendered Markdown is a smaller operational projection. Dependency edges, warnings, privacy, tags, profile metadata, and embedded-artifact descriptions remain available through graph inspection but are not copied into the prompt.
+
+Profile references select the prompt projection:
 
 | Exposure | Meaning |
 |---|---|
-| `embed` | Include the artifact body directly in target output. |
-| `mention` | Render a compact reference/hint. Useful for skills. |
-| `none` | Track in the graph but do not render directly. |
+| `embed` | Render a type/title wrapper followed by the artifact body. |
+| `mention` | Render a type/title wrapper plus a compact name-and-description reference; do not render the body. |
+| `none` | Keep the artifact and its edges inspectable and validated; render no prompt content. |
+
+`requires.skills`, `requires.capabilities`, and `requires.artifacts` always stay in the graph. Rendering does not weaken dependency validation: missing artifact dependencies still fail, while graph warnings remain available separately from prompt content.
 
 ## Privacy
 
@@ -220,6 +224,8 @@ artifacts:
         title: Operating Safety
 ```
 
+For `markdown-managed-block`, a non-empty `title` override is used exactly. Without an override, the adapter humanizes `artifact.name` by replacing hyphens and underscores with spaces and capitalizing each token. Body headings never determine the wrapper title, so editing operational Markdown does not silently rename the artifact in generated output.
+
 ## Experimental commands
 
 Render a v1 profile through the current Markdown adapter:
@@ -240,6 +246,16 @@ gentlesmith v1 inspect \
   --profile tests/fixtures/profile-v1/basic/gentlesmith.profile.yaml \
   --json
 ```
+
+Compare a candidate profile against a reference profile without rendering or applying anything:
+
+```bash
+gentlesmith v1 compare \
+  --reference docs/benchmarks/jarvis-reference-bundle/gentlesmith.profile.yaml \
+  --candidate .gentlesmith-v1-draft-jarvis/gentlesmith.profile.yaml
+```
+
+The comparison is deterministic: artifacts, capabilities, external skills, and targets are compared by resource identity. It is intentionally a gap report, not a semantic judge. Use it before asking an agent to explain or improve the candidate.
 
 Compare a profile snapshot with the current machine without installing or changing anything:
 
@@ -313,11 +329,13 @@ Implemented and tested:
 - AGENTS.md assimilation into a reviewable profile bundle
 - experimental `gentlesmith v1 render`
 - experimental `gentlesmith v1 inspect`
+- experimental `gentlesmith v1 compare`
 - experimental `gentlesmith v1 catalog-agents`
 - experimental `gentlesmith v1 assimilate`
 - product-facing `gentlesmith forge --from-agents` and Browse entry point
 - Profile v1 export with capability/privacy checks and `--public` guardrail
 - experimental Profile v1 `sync` for managed-block/prepend targets
+- explicit preview-linked Profile v1 apply for installed managed-block/prepend targets
 
 Not yet wired as the default:
 
