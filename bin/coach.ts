@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -39,11 +40,17 @@ import {
 import { createProfileDraftFromAssessment } from "../src/application/profile-draft";
 import {
   applyProfileMigration,
+  retireManualClaudePersona,
   rollbackProfileMigration,
 } from "../src/application/profile-migration";
 import { loadEngineProfile } from "../src/adapters/file-engine-profile-store";
 import { configureEngineProfile } from "./engine";
-import { PACKAGE_ROOT, resolveRuntimePaths, resolveUserPath } from "./runtime";
+import {
+  PACKAGE_ROOT,
+  loadInstalledTarget,
+  resolveRuntimePaths,
+  resolveUserPath,
+} from "./runtime";
 
 export async function runCoach(args = process.argv.slice(3)): Promise<void> {
   const subcommand = args[0]?.startsWith("-") ? undefined : args[0];
@@ -106,13 +113,17 @@ export async function runCoach(args = process.argv.slice(3)): Promise<void> {
     await runMigrationCommand(args);
     return;
   }
+  if (subcommand === "retire-persona") {
+    await runManualPersonaRetirement(args);
+    return;
+  }
   if (subcommand === "rollback") {
     await runRollbackCommand(args);
     return;
   }
 
   throw new Error(
-    `Unknown coach command: ${subcommand}. Try cleanup, assess, draft, migrate, or rollback.`,
+    `Unknown coach command: ${subcommand}. Try cleanup, assess, draft, migrate, retire-persona, or rollback.`,
   );
 }
 
@@ -176,28 +187,197 @@ async function runMigrationCommand(args: string[]): Promise<void> {
   const draftDir = resolve(resolveUserPath(requiredFlag(args, "--from")));
   const target = requiredFlag(args, "--target");
   const apply = args.includes("--apply");
+  const retireSections = readRepeatedFlag(args, "--retire-section");
+  if (retireSections.length !== args.filter((arg) => arg === "--retire-section").length) {
+    throw new Error("Missing value for --retire-section.");
+  }
+  const retireManagedRegions = readRepeatedFlag(args, "--retire-orphaned-region");
+  if (retireManagedRegions.length !== args.filter((arg) => arg === "--retire-orphaned-region").length) {
+    throw new Error("Missing value for --retire-orphaned-region.");
+  }
+  const retireMarkedPersona = readFlag(args, "--retire-marked-persona");
+  if (args.filter((arg) => arg === "--retire-marked-persona").length > 1) {
+    throw new Error("--retire-marked-persona accepts exactly one selected region.");
+  }
+  if (args.includes("--retire-marked-persona") && !retireMarkedPersona) {
+    throw new Error("Missing value for --retire-marked-persona.");
+  }
+  const paths = resolveRuntimePaths();
   const result = await applyProfileMigration({
     draftDir,
     target,
-    runtimeHome: resolveRuntimePaths().runtimeHome,
+    runtimeHome: paths.runtimeHome,
+    packageRoot: paths.packageRoot,
     homeDir: homedir(),
     apply,
+    retireSections,
+    retireManagedRegions,
+    retireMarkedPersona,
+    expectedPreviewSha: readFlag(args, "--expect-preview-sha"),
+    expectedOperationSha: readFlag(args, "--expect-operation-sha"),
+    expectedSourceSha: readFlag(args, "--expect-source-sha"),
+    expectedRetirementSha: readFlag(args, "--confirm-retirement-sha"),
+    expectedPersonaProofSha: readFlag(args, "--expect-persona-proof-sha"),
+    expectedManualMarkedPersonaSha: readFlag(args, "--confirm-marked-persona-sha"),
+    loadInstalledTarget: async (name) => {
+      const installed = await loadInstalledTarget(paths, name);
+      return installed
+        ? {
+            name: installed.name,
+            path: installed.path,
+            agent: installed.spec.agent,
+            profile: installed.spec.profile,
+            destination: installed.spec.destination,
+            mode: installed.spec.mode,
+            enabled: installed.spec.enabled,
+          }
+        : null;
+    },
   });
 
-  console.log(apply ? `Migration applied for ${target}.` : `Migration preview for ${target}.`);
+  console.log(
+    result.applied
+      ? `Migration applied for ${target}.`
+      : apply && !result.changed
+        ? `No migration changes for ${target}.`
+        : `Migration preview for ${target}.`,
+  );
   console.log(`Source:  ${result.sourcePath}`);
   console.log(`Preview: ${result.previewPath}`);
+  if (result.retiredHeadings?.length) {
+    console.log(`Retired sections: ${result.retiredHeadings.join(", ")}`);
+  }
+  if (result.retiredManagedRegions?.length) {
+    console.log(`Stale/orphaned managed regions: ${result.retiredManagedRegions.join(", ")}`);
+  }
+  if (result.manualMarkedPersonaSha256) {
+    console.log("Manual selected region: gentle-ai:persona (no manager ownership claim).");
+    console.log("Warning: Gentle AI may recreate this region on a future update.");
+    console.log(`Marked persona confirmation SHA-256: ${result.manualMarkedPersonaSha256}`);
+    const selected = result.manualMarkedPersonaPreview;
+    if (selected) {
+      console.log(`Exact deleted bytes SHA-256: ${selected.sha256}`);
+      try {
+        console.log(`Exact deleted bytes (UTF-8 JSON): ${JSON.stringify(new TextDecoder("utf-8", { fatal: true }).decode(selected.bytes))}`);
+      } catch {
+        console.log(`Exact deleted bytes (base64): ${Buffer.from(selected.bytes).toString("base64")}`);
+      }
+    }
+  }
+  if (result.operationSha256) console.log(`Operation SHA-256: ${result.operationSha256}`);
+  if (result.previewSha256) console.log(`Preview SHA-256: ${result.previewSha256}`);
+  if (result.sourceSha256) console.log(`Source SHA-256: ${result.sourceSha256}`);
+  if (result.retirementSha256) console.log(`Selected retirement SHA-256: ${result.retirementSha256}`);
+  for (const section of result.retiredSectionPreviews ?? []) {
+    console.log(`\nSelected section to delete: ${section.heading}`);
+    console.log(`  Deleted bytes SHA-256: ${section.sha256}`);
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    try {
+      console.log(`  Exact deleted bytes (UTF-8 JSON): ${JSON.stringify(decoder.decode(section.bytes))}`);
+    } catch {
+      console.log(`  Exact deleted bytes (base64): ${Buffer.from(section.bytes).toString("base64")}`);
+    }
+  }
+  if (result.personaProofSha256) console.log(`Persona proof SHA-256: ${result.personaProofSha256}`);
+  if (result.previewContent === undefined && result.previewBytes) {
+    console.log(`Final migration preview (base64; exact bytes are in the preview file): ${Buffer.from(result.previewBytes).toString("base64")}`);
+  }
+  if (result.previewContent) {
+    console.log("\nFinal migration preview:\n");
+    console.log(result.previewContent.trimEnd());
+  }
   if (result.applied) {
     console.log(`Backup: ${result.backupPath}`);
     console.log(`Transaction: ${result.transactionId}`);
     console.log(
       `Rollback preview: gentlesmith coach rollback --transaction ${result.transactionId}`,
     );
+  } else if (result.changed) {
+    console.log("No live agent files were changed.");
+    const retirementFlags = retireSections
+      .map((heading) => ` --retire-section ${shellQuote(heading)}`)
+      .join("");
+    const previewShaFlag = result.previewSha256
+      ? ` --expect-preview-sha ${result.previewSha256}`
+      : "";
+    const sourceShaFlag = (retireManagedRegions.length > 0 || retireSections.length > 0 || retireMarkedPersona) && result.sourceSha256
+      ? ` --expect-source-sha ${result.sourceSha256}` : "";
+    const retirementShaFlag = retireSections.length > 0 && result.retirementSha256
+      ? ` --confirm-retirement-sha ${result.retirementSha256}` : "";
+    const personaProofShaFlag = retireManagedRegions.length > 0 && result.personaProofSha256
+      ? ` --expect-persona-proof-sha ${result.personaProofSha256}` : "";
+    const managedRegionFlags = retireManagedRegions
+      .map((regionId) => ` --retire-orphaned-region ${shellQuote(regionId)}`)
+      .join("");
+    const manualMarkedPersonaFlags = retireMarkedPersona && result.manualMarkedPersonaSha256
+      ? ` --retire-marked-persona ${shellQuote(retireMarkedPersona)} --confirm-marked-persona-sha ${result.manualMarkedPersonaSha256}`
+      : "";
+    console.log(
+      `Apply after review: gentlesmith coach migrate --from ${shellQuote(draftDir)} --target ${shellQuote(target)} --apply${previewShaFlag} --expect-operation-sha ${result.operationSha256}${sourceShaFlag}${retirementShaFlag}${personaProofShaFlag}${retirementFlags}${managedRegionFlags}${manualMarkedPersonaFlags}`,
+    );
   } else {
     console.log("No live agent files were changed.");
-    console.log(
-      `Apply after review: gentlesmith coach migrate --from ${draftDir} --target ${target} --apply`,
-    );
+  }
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'"'"'`)}'`;
+}
+
+async function runManualPersonaRetirement(args: string[]): Promise<void> {
+  const valueFlags = new Set(["--select", "--expect-source-sha", "--expect-preview-sha", "--confirm-selected-sha"]);
+  const seen = new Set<string>();
+  for (let index = 1; index < args.length; index++) {
+    const flag = args[index]!;
+    if (!valueFlags.has(flag) && flag !== "--apply") {
+      throw new Error(`retire-persona does not accept ${flag}.`);
+    }
+    if (seen.has(flag)) throw new Error(`retire-persona accepts ${flag} only once.`);
+    seen.add(flag);
+    if (valueFlags.has(flag)) {
+      if (!args[index + 1] || args[index + 1]!.startsWith("--")) {
+        throw new Error(`retire-persona requires a value for ${flag}.`);
+      }
+      index++;
+    }
+  }
+  const selectedRegion = requiredFlag(args, "--select");
+  const apply = args.includes("--apply");
+  const paths = resolveRuntimePaths();
+  const result = await retireManualClaudePersona({
+    homeDir: homedir(), runtimeHome: paths.runtimeHome, selectedRegion, apply,
+    expectedSourceSha: readFlag(args, "--expect-source-sha"),
+    expectedPreviewSha: readFlag(args, "--expect-preview-sha"),
+    expectedSelectedSha: readFlag(args, "--confirm-selected-sha"),
+  });
+  console.log(result.applied ? "Manual Claude persona retirement applied."
+    : result.changed ? "Manual Claude persona retirement preview." : "Manual Claude persona retirement already applied.");
+  console.log(`Source: ${result.sourcePath}`);
+  console.log(`Preview: ${result.previewPath}`);
+  console.log(`Source SHA-256: ${result.sourceSha256}`);
+  console.log(`Selected persona confirmation SHA-256: ${result.selectedSha256}`);
+  console.log(`Final preview SHA-256: ${result.previewSha256}`);
+  console.log("Manual selection only; no manager ownership or stale-state claim.");
+  console.log("Warning: Gentle AI may recreate this region on a future update.");
+  if (result.selectedBytes) {
+    console.log(`Exact deleted bytes SHA-256: ${createHash("sha256").update(result.selectedBytes).digest("hex")}`);
+    try {
+      console.log(`Exact deleted bytes (UTF-8 JSON): ${JSON.stringify(new TextDecoder("utf-8", { fatal: true }).decode(result.selectedBytes))}`);
+    } catch {
+      console.log(`Exact deleted bytes (base64): ${Buffer.from(result.selectedBytes).toString("base64")}`);
+    }
+  }
+  if (!apply) {
+    console.log("No live agent files were changed.");
+    console.log("Final document preview (review the preview file for exact bytes):");
+    console.log(new TextDecoder("utf-8").decode(result.previewBytes));
+    console.log(`Apply after review: gentlesmith coach retire-persona --select gentle-ai:persona --apply` +
+      ` --expect-source-sha ${result.sourceSha256} --expect-preview-sha ${result.previewSha256}` +
+      ` --confirm-selected-sha ${result.selectedSha256}`);
+  } else if (result.applied) {
+    console.log(`Backup: ${result.backupPath}`);
+    console.log(`Transaction: ${result.transactionId}`);
+    console.log(`Rollback preview: gentlesmith coach rollback --transaction ${result.transactionId}`);
   }
 }
 
