@@ -1,4 +1,6 @@
-export type CompatibilityStatus = "compatible" | "incompatible" | "ambiguous";
+export const SUPPORTED_GENTLE_AI_VERSIONS: readonly string[] = Object.freeze(["2.1.6", "4.2.0"]);
+
+export type CompatibilityStatus ="compatible" | "incompatible" | "ambiguous";
 export type GentleAiProvenanceStatus = "verified" | "missing" | "dirty" | "unverified" | "conflicting";
 
 export interface GentleAiProvenance {

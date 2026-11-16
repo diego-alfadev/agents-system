@@ -24,6 +24,7 @@ import { prepareOwnershipPreflight, revalidateOwnershipPreflight, type Ownership
 import { inspectFilesystemIdentity, primaryFilesystemResourceKey, revalidateFilesystemIdentity, type FilesystemIdentityInput } from "../src/adapters/node-filesystem-identity";
 import { createGentleAiVersionObserver } from "../src/adapters/gentle-ai-version-observer";
 import { createLocalManagerOwnershipEvidenceProviders } from "../src/adapters/local-manager-ownership-evidence";
+import { SUPPORTED_GENTLE_AI_VERSIONS } from "../src/domain/gentle-ai-compatibility";
 import { type OwnershipClaim, type OwnershipEvidenceBatch, type OwnershipEvidenceDiagnostic, type OwnershipSourceSnapshot } from "../src/domain/ownership";
 
 const PATHS = resolveRuntimePaths();
@@ -1006,7 +1007,7 @@ async function authorizeCommandWrites(
       path: process.env.PATH ?? "",
       cwd: process.cwd(),
     }),
-    supportedGentleAiVersions: ["2.1.6"],
+    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS,
     synapticCarrierInputs,
   });
   const provider = localEvidenceProvider(plan.evidence);
@@ -1362,7 +1363,7 @@ async function profileV1UndoAuthority(resources: ProfileV1UndoResources) {
   const managers = createLocalManagerOwnershipEvidenceProviders({
     home: process.env.HOME ?? homedir(), carriers: canonicalLocalManagerCarriers(identityFor),
     gentleAiVersionObserver: createGentleAiVersionObserver({ path: process.env.PATH ?? "", cwd: process.cwd() }),
-    supportedGentleAiVersions: ["2.1.6"], synapticCarrierInputs: [identityFor(resources.destination.path)],
+    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, synapticCarrierInputs: [identityFor(resources.destination.path)],
     observedAt: "1970-01-01T00:00:00.000Z",
   });
   const providers = managers.map((provider): OwnershipEvidenceProvider => {
@@ -1535,7 +1536,7 @@ async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec,
   const [gentleAi, synaptic] = createLocalManagerOwnershipEvidenceProviders({
     home: process.env.HOME ?? homedir(), carriers: canonicalLocalManagerCarriers(identityFor),
     gentleAiVersionObserver: createGentleAiVersionObserver({path: process.env.PATH ?? "", cwd: process.cwd()}),
-    supportedGentleAiVersions: ["2.1.6"], synapticCarrierInputs: [identityFor(plan.destinationResolved)],
+    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, synapticCarrierInputs: [identityFor(plan.destinationResolved)],
     observedAt: "1970-01-01T00:00:00.000Z",
   });
   const local = localEvidenceProvider([
