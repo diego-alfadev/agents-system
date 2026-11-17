@@ -5,6 +5,7 @@ export function renderManagedMarkdown(input: {
   graph: ResourceGraph;
   targetName: string;
 }): RenderedTargetOutput {
+  if (input.graph.profile.adoption) return renderVerbatimMarkdown(input.graph);
   const lines: string[] = [];
 
   for (const node of input.graph.nodes) {
@@ -20,6 +21,24 @@ export function renderManagedMarkdown(input: {
     content: `${trimTrailingBlankLines(lines).join("\n")}\n`,
     warnings: input.graph.warnings,
   };
+}
+
+/** Adopted profiles reproduce the hand-written bytes exactly: no added headings,
+ * no trimming, no separators between artifacts. */
+function renderVerbatimMarkdown(graph: ResourceGraph): RenderedTargetOutput {
+  let content = "";
+  for (const node of graph.nodes) {
+    if (node.exposure !== "embed") {
+      throw new Error(`Verbatim render supports only embedded artifacts; ${node.ref} is ${node.exposure}.`);
+    }
+    content += node.rawBody;
+  }
+  // gentle-ai deletes unpaired markers anywhere in a file it syncs, so emitting
+  // one from our region would let another manager rewrite our content.
+  if (content.includes("<!-- gentle-ai:") || content.includes("<!-- /gentle-ai:")) {
+    throw new Error("Verbatim render contains a gentle-ai marker literal; refusing to emit it.");
+  }
+  return { content, warnings: graph.warnings };
 }
 
 function renderEmbed(node: ResourceGraphNode): string[] {

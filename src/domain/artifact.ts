@@ -33,6 +33,11 @@ export interface ArtifactDocument {
   warnings: string[];
 }
 
+export interface ParsedArtifactDocument extends ArtifactDocument {
+  /** Exact text after the frontmatter fence; verbatim renders need it untrimmed. */
+  rawBody: string;
+}
+
 const artifactTypes = new Set<ArtifactType>([
   "rule",
   "workflow",
@@ -54,7 +59,7 @@ const targetSpecificFields = new Set([
   "tools",
 ]);
 
-export function parseArtifactMarkdown(raw: string, ref: string): ArtifactDocument {
+export function parseArtifactMarkdown(raw: string, ref: string): ParsedArtifactDocument {
   const { meta, body } = splitFrontmatter(raw);
   const warnings = collectMetadataWarnings(meta);
   const frontmatter = normalizeFrontmatter(meta, ref);
@@ -67,6 +72,7 @@ export function parseArtifactMarkdown(raw: string, ref: string): ArtifactDocumen
     ref,
     frontmatter,
     body: normalizedBody,
+    rawBody: body,
     warnings,
   };
 }

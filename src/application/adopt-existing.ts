@@ -1,0 +1,157 @@
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { stringify as stringifyYAML } from "yaml";
+import { BLOCK_END, BLOCK_START } from "../../bin/runtime";
+import { inspectManagedRegionBytes, spliceGentlesmithBytes } from "../domain/managed-regions";
+import { findMarkdownH2ByteSections } from "../domain/markdown-h2-sections";
+
+export type AdoptionRefusalCode =
+  | "empty" | "not-utf8" | "byte-order-mark" | "malformed-markers" | "gentlesmith-region-present"
+  | "split-unmanaged" | "nothing-unmanaged" | "foreign-marker-literal";
+
+export class AdoptionRefusal extends Error {
+  constructor(readonly code: AdoptionRefusalCode, message: string) {
+    super(message);
+    this.name = "AdoptionRefusal";
+  }
+}
+
+/** The unmanaged bytes to take over. `deleteEnd` covers the adopted bytes plus, before
+ * foreign regions, the one newline that the existing splice separator re-creates. */
+export interface AdoptionSpan {
+  deleteStart: 0;
+  deleteEnd: number;
+  adopted: Buffer;
+  remainder: Buffer;
+  adoptedSha256: string;
+  selectedSha256: string;
+}
+
+export interface AdoptionDraftArtifact {
+  ref: string;
+  name: string;
+  heading?: string;
+  start: number;
+  end: number;
+}
+
+export interface AdoptionDraft {
+  manifest: string;
+  files: Array<{ ref: string; bytes: Buffer }>;
+  artifacts: AdoptionDraftArtifact[];
+}
+
+const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+const sha256 = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
+const blank = (value: Uint8Array) => Buffer.from(value).toString("utf8").trim().length === 0;
+
+export function planAdoptionSpan(source: Uint8Array): AdoptionSpan {
+  const bytes = Buffer.from(source);
+  if (bytes.subarray(0, 3).equals(BOM)) {
+    throw new AdoptionRefusal("byte-order-mark", "Destination starts with a UTF-8 byte-order mark; adoption cannot reproduce it exactly.");
+  }
+  try { new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { throw new AdoptionRefusal("not-utf8", "Destination is not valid UTF-8; refusing to adopt opaque bytes."); }
+  if (blank(bytes)) throw new AdoptionRefusal("empty", "Destination is empty or whitespace-only; there is nothing to adopt.");
+
+  const inspection = inspectManagedRegionBytes(bytes);
+  if (inspection.classification === "malformed" || inspection.diagnostics.length > 0) {
+    const details = inspection.diagnostics.map(({ code, line, column }) => `${code} at ${line}:${column}`).join(", ");
+    throw new AdoptionRefusal("malformed-markers", `Destination has malformed managed-region markers${details ? `: ${details}` : ""}. Fix them before adopting.`);
+  }
+  if (inspection.markers.some(({ owner }) => owner === "gentlesmith")) {
+    throw new AdoptionRefusal("gentlesmith-region-present", "Destination already contains a Gentlesmith region; adopt only takes over files with no Gentlesmith output.");
+  }
+
+  const spans = inspection.topLevelSpans;
+  const prefixEnd = spans[0]?.range.utf8Start ?? bytes.length;
+  let cursor = prefixEnd;
+  for (const span of spans) {
+    if (!blank(bytes.subarray(cursor, span.range.utf8Start))) throw splitRefusal();
+    cursor = span.range.utf8End;
+  }
+  if (!blank(bytes.subarray(cursor))) throw splitRefusal();
+
+  const prefix = bytes.subarray(0, prefixEnd);
+  if (blank(prefix)) {
+    throw new AdoptionRefusal("nothing-unmanaged", "Destination holds only foreign managed regions; there is no hand-written content to adopt.");
+  }
+  const text = prefix.toString("utf8");
+  if (text.includes("<!-- gentle-ai:") || text.includes("<!-- /gentle-ai:")) {
+    throw new AdoptionRefusal("foreign-marker-literal",
+      "Hand-written content contains a literal gentle-ai marker string; gentle-ai may delete or rewrite it on its next sync. Remove or reword it, then adopt again.");
+  }
+  // Before foreign regions the splice re-inserts "\n\n"; keeping one original newline
+  // outside the region makes the result differ from the source by the marker lines only.
+  const keepsSeparator = spans.length > 0 && prefix.length >= 2 && prefix[prefix.length - 1] === 0x0a && prefix[prefix.length - 2] === 0x0a;
+  const adopted = Buffer.from(keepsSeparator ? prefix.subarray(0, prefix.length - 1) : prefix);
+  return { deleteStart: 0, deleteEnd: prefixEnd, adopted, remainder: Buffer.from(bytes.subarray(prefixEnd)),
+    adoptedSha256: sha256(adopted), selectedSha256: sha256(prefix) };
+}
+
+function splitRefusal(): AdoptionRefusal {
+  return new AdoptionRefusal("split-unmanaged",
+    "Hand-written content is split around foreign managed regions; adopt supports one contiguous span before them.");
+}
+
+/** Adopted regions wrap the exact bytes: the open marker line, the bytes, and the
+ * close marker on its own line (a newline is added only when the bytes lack one). */
+export function wrapAdoptedBlock(body: string): string {
+  return `${BLOCK_START}\n${body}${body.endsWith("\n") ? "" : "\n"}${BLOCK_END}`;
+}
+
+export function composeAdoptionFinal(span: AdoptionSpan, block: Uint8Array): Buffer {
+  return Buffer.from(spliceGentlesmithBytes(span.remainder, inspectManagedRegionBytes(span.remainder), block, "prepend").bytes);
+}
+
+export function buildAdoptionDraft(input: { adopted: Buffer; profileName: string; targetName: string }): AdoptionDraft {
+  const sections = findMarkdownH2ByteSections(input.adopted);
+  const ranges: Array<{ heading?: string; start: number; end: number }> = [];
+  const firstStart = sections[0]?.start ?? input.adopted.length;
+  if (firstStart > 0) ranges.push({ start: 0, end: firstStart });
+  for (const section of sections) ranges.push({ heading: section.heading, start: section.start, end: section.end });
+
+  const used = new Map<string, number>();
+  const artifacts: AdoptionDraftArtifact[] = [];
+  const files: AdoptionDraft["files"] = [];
+  for (const range of ranges) {
+    const base = range.heading === undefined ? "preamble" : slugify(range.heading) || "section";
+    const count = used.get(base) ?? 0;
+    used.set(base, count + 1);
+    const name = count === 0 ? base : `${base}-${count + 1}`;
+    const ref = `sections/${String(artifacts.length + 1).padStart(2, "0")}-${name}.md`;
+    const frontmatter = stringifyYAML({ name, type: "context", privacy: "private",
+      description: range.heading === undefined ? "Adopted verbatim: text before the first H2 section" : `Adopted verbatim: ${range.heading}` });
+    files.push({ ref, bytes: Buffer.concat([Buffer.from(`---\n${frontmatter}---\n`), input.adopted.subarray(range.start, range.end)]) });
+    artifacts.push({ ref, name, ...(range.heading === undefined ? {} : { heading: range.heading }), start: range.start, end: range.end });
+  }
+  const manifest = stringifyYAML({
+    schemaVersion: 1,
+    name: input.profileName,
+    description: `Adopted verbatim from the ${input.targetName} target destination.`,
+    artifacts: artifacts.map(({ ref }) => ({ ref })),
+    targets: { [input.targetName]: { adapter: "markdown-managed-block" } },
+    adoption: { render: "verbatim", sourceSha256: sha256(input.adopted) },
+  });
+  return { manifest, files, artifacts };
+}
+
+export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): Promise<string> {
+  await mkdir(dirname(outDir), { recursive: true });
+  try { await mkdir(outDir, { mode: 0o700 }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`Draft directory already exists: ${outDir}; choose another --out.`);
+    throw error;
+  }
+  await mkdir(join(outDir, "sections"));
+  for (const file of draft.files) await writeFile(join(outDir, file.ref), file.bytes, { flag: "wx", mode: 0o600 });
+  const manifestPath = join(outDir, "gentlesmith.profile.yaml");
+  await writeFile(manifestPath, draft.manifest, { flag: "wx", mode: 0o600 });
+  return manifestPath;
+}
+
+function slugify(value: string): string {
+  return value.trim().toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
