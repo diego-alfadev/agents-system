@@ -31,10 +31,12 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
   if (installed.spec.mode !== "managed-block" && installed.spec.mode !== "prepend") {
     throw new Error(`Adopt supports managed-block or prepend targets; ${name} uses ${installed.spec.mode}.`);
   }
-  let registered: boolean;
-  try { registered = (await readTargetRegistration(paths.runtimeHome, name)) !== null; }
-  catch { registered = false; }
-  if (!registered) throw new Error(`Target ${name} is not registered. Review registration first: ${targetRegistrationReviewCommand(paths, name)}`);
+  let registration: Awaited<ReturnType<typeof readTargetRegistration>>;
+  try { registration = await readTargetRegistration(paths.runtimeHome, name); }
+  catch (error) {
+    throw new Error(`Target ${name} registration is stale or invalid; inspect it with ${targetRegistrationReviewCommand(paths, name)}. ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (registration === null) throw new Error(`Target ${name} is not registered. Review registration first: ${targetRegistrationReviewCommand(paths, name)}`);
 
   const destination = resolveUserPath(installed.spec.destination);
   let source: Buffer;

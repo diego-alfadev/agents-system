@@ -319,6 +319,20 @@ describe("gentlesmith adopt", () => {
     } finally { await rm(s.root, { recursive: true, force: true }); }
   });
 
+  test("surfaces an unreadable registration instead of calling the target unregistered", async () => {
+    const original = `${HAND_WRITTEN}\n`;
+    const s = await cli(original);
+    try {
+      await writeFile(join(s.runtime, ".target-authority", "records", "claude.json"), "{ not json");
+      const result = s.run(["adopt", "--target", "claude"]);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr.toString()).not.toContain("is not registered");
+      expect(result.stderr.toString()).toContain("Target claude registration is stale or invalid");
+      expect(await readFile(s.destination, "utf8")).toBe(original);
+      expect(await s.draftEntries()).toEqual([]);
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
   test("removes its own draft and writes nothing when ownership preflight blocks", async () => {
     const original = `${HAND_WRITTEN}\n`;
     const s = await cli(original, { unsupportedGentleAi: true });
