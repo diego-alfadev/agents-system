@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { renderManagedMarkdown } from "../src/adapters/markdown-managed-block";
+import { createTargetDefinition } from "../src/application/target-registration";
 import { AdoptionRefusal, buildAdoptionDraft, planAdoptionSpan, writeAdoptionDraft } from "../src/application/adopt-existing";
 import { loadProfileManifest, parseProfileManifest } from "../src/domain/profile";
 import { buildResourceGraph } from "../src/domain/resource-graph";
@@ -143,5 +145,130 @@ describe("adoption draft", () => {
   test("parseProfileManifest rejects a malformed adoption block", () => {
     expect(() => parseProfileManifest("schemaVersion: 1\nname: x\nartifacts: []\nadoption:\n  render: loose\n  sourceSha256: abc\n"))
       .toThrow("adoption");
+  });
+});
+
+const repo = join(import.meta.dir, "..");
+const START = "<!-- gentle-ai-overlay:gentlesmith -->";
+const END = "<!-- /gentle-ai-overlay:gentlesmith -->";
+
+async function cli(destinationBytes: string | null, options: { install?: boolean; unsupportedGentleAi?: boolean } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "adopt-cli-")));
+  const runtime = join(root, "runtime"), home = join(root, "home"), pathDir = join(root, "path");
+  const destination = join(home, ".claude", "CLAUDE.md");
+  await mkdir(dirname(destination), { recursive: true });
+  await mkdir(pathDir);
+  await mkdir(join(runtime, "targets"), { recursive: true });
+  if (destinationBytes !== null) await writeFile(destination, destinationBytes);
+  if (options.install !== false) {
+    await createTargetDefinition(runtime, "claude", Buffer.from([
+      "agent: claude", "profile: existing-profile", `destination: ${JSON.stringify(destination)}`,
+      "mode: prepend", "enabled: true", "",
+    ].join("\n")));
+  }
+  if (options.unsupportedGentleAi) {
+    // Synthetic launcher for an unverified release; executing it would leave a sentinel.
+    const binary = join(root, "Cellar", "gentle-ai", "9.9.9", "bin", "gentle-ai");
+    await mkdir(dirname(binary), { recursive: true });
+    await writeFile(binary, `#!/bin/sh\nprintf executed > ${JSON.stringify(join(root, "executed"))}\n`);
+    await chmod(binary, 0o755);
+    await writeFile(join(root, "Cellar", "gentle-ai", "9.9.9", "INSTALL_RECEIPT.json"), JSON.stringify({
+      source: { tap: "gentleman-programming/tap", spec: "stable", versions: { stable: "9.9.9" } } }));
+    await mkdir(join(home, ".gentle-ai"), { recursive: true });
+    await writeFile(join(home, ".gentle-ai", "state.json"), JSON.stringify({ installed_binary_version: "9.9.9" }));
+    await symlink(binary, join(pathDir, "gentle-ai"));
+  }
+  const env = { ...process.env, HOME: home, GENTLESMITH_HOME: runtime, PATH: pathDir };
+  const run = (args: string[]) => Bun.spawnSync({ cmd: [process.execPath, "run", join(repo, "bin", "distribute.ts"), ...args],
+    cwd: root, env, stdout: "pipe", stderr: "pipe" });
+  const command = (line: string) => run(line.replace(/^gentlesmith /, "").split(" ").map(arg => arg.replace(/^'|'$/g, "")));
+  return { root, runtime, home, destination, run, command, draftDir: join(runtime, "drafts", "adopted-claude") };
+}
+
+function ok(result: { exitCode: number; stderr: Uint8Array; stdout: Uint8Array }) {
+  expect([result.exitCode, Buffer.from(result.stderr).toString()]).toEqual([0, ""]);
+  return JSON.parse(Buffer.from(result.stdout).toString());
+}
+
+async function adoptApplyUndo(s: Awaited<ReturnType<typeof cli>>, original: string) {
+  const adopted = ok(s.run(["adopt", "--target", "claude", "--json"]));
+  expect(adopted.conflicts).toEqual([]);
+  expect(adopted.previewHash).toMatch(/^[a-f0-9]{64}$/);
+  expect(adopted.nextActionJson).toBe(`${adopted.nextAction} --json`);
+  expect(adopted.nextAction).toContain("gentlesmith v1 apply --profile");
+  expect(await readFile(s.destination, "utf8")).toBe(original);
+  const applied = ok(s.command(adopted.nextActionJson));
+  expect(applied.status).toBe("applied");
+  const after = await readFile(s.destination, "utf8");
+  const again = ok(s.run(["v1", "preview", "--profile", adopted.draft.manifest, "--target", "claude", "--json"]));
+  expect([again.conflicts, again.changes]).toEqual([[], []]);
+  const undoPreview = ok(s.command(applied.undoPreviewAction));
+  expect(ok(s.command(undoPreview.nextActionJson)).status).toBe("undone");
+  expect(sha256(await readFile(s.destination))).toBe(sha256(original));
+  return { adopted, after };
+}
+
+describe("gentlesmith adopt", () => {
+  test.each([["with", `${HAND_WRITTEN}\n`], ["without", HAND_WRITTEN]])(
+    "wraps a whole hand-written file %s a trailing newline in markers, then undoes to the original hash", async (_label, original) => {
+      const s = await cli(original);
+      try {
+        const { adopted, after } = await adoptApplyUndo(s, original);
+        expect(adopted.draft.artifacts.map((artifact: { heading?: string }) => artifact.heading ?? null))
+          .toEqual([null, "Tone", "Safety", "Commits"]);
+        expect(after).toBe(`${START}\n${original}${original.endsWith("\n") ? "" : "\n"}${END}`);
+      } finally { await rm(s.root, { recursive: true, force: true }); }
+    });
+
+  test("adopts only the prefix before nested gentle-ai regions and keeps their bytes", async () => {
+    const original = `${HAND_WRITTEN}\n\n${FOREIGN}`;
+    const s = await cli(original);
+    try {
+      const { after } = await adoptApplyUndo(s, original);
+      expect(after).toBe(`${START}\n${HAND_WRITTEN}\n${END}\n\n${FOREIGN}`);
+      expect(after.endsWith(FOREIGN)).toBe(true);
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
+  test.each([
+    ["split unmanaged content", `Intro\n\n${FOREIGN}\nHand-written tail\n`, "split around foreign managed regions"],
+    ["an existing Gentlesmith region", `${START}\nx\n${END}\n`, "already contains a Gentlesmith region"],
+    ["an empty file", "", "empty or whitespace-only"],
+    ["malformed gentle-ai markers", "Intro\n<!-- gentle-ai:persona -->\nno close\n", "malformed managed-region markers"],
+    ["a literal gentle-ai marker in prose", "Mention `<!-- gentle-ai:persona` in prose.\n", "literal gentle-ai marker"],
+  ])("refuses %s without writing anything", async (_label, original, message) => {
+    const s = await cli(original);
+    try {
+      const result = s.run(["adopt", "--target", "claude", "--json"]);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr.toString()).toContain(message);
+      expect(await readFile(s.destination, "utf8")).toBe(original);
+      expect(existsSync(s.draftDir)).toBe(false);
+      expect(existsSync(join(s.runtime, "previews"))).toBe(false);
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
+  test("refuses a missing target with the exact registration command", async () => {
+    const s = await cli(`${HAND_WRITTEN}\n`, { install: false });
+    try {
+      const result = s.run(["adopt", "--target", "claude"]);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr.toString()).toContain("gentlesmith target add claude");
+      expect(existsSync(s.draftDir)).toBe(false);
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
+  test("removes its own draft and writes nothing when ownership preflight blocks", async () => {
+    const original = `${HAND_WRITTEN}\n`;
+    const s = await cli(original, { unsupportedGentleAi: true });
+    try {
+      const result = s.run(["adopt", "--target", "claude", "--json"]);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr.toString()).toContain("ownership");
+      expect(await readFile(s.destination, "utf8")).toBe(original);
+      expect(existsSync(s.draftDir)).toBe(false);
+      expect(existsSync(join(s.runtime, "previews", "profile-v1"))).toBe(false);
+      expect(existsSync(join(s.root, "executed"))).toBe(false);
+    } finally { await rm(s.root, { recursive: true, force: true }); }
   });
 });

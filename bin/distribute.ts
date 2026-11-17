@@ -7,7 +7,8 @@ import { basename, dirname, join, isAbsolute, relative, resolve, sep } from "nod
 import { spawnSync } from "node:child_process";
 import { parse as parseYAML, isMap, isScalar, parseDocument } from "yaml";
 import { renderManagedMarkdown } from "../src/adapters/markdown-managed-block";
-import { loadProfileManifest } from "../src/domain/profile";
+import { loadProfileManifest, type ProfileAdoption } from "../src/domain/profile";
+import { composeAdoptionFinal, planAdoptionSpan, proveAdoptionFootprint, wrapAdoptedBlock, type AdoptionSpan } from "../src/application/adopt-existing";
 import { buildResourceGraph } from "../src/domain/resource-graph";
 import { BLOCK_START, BLOCK_END, FRAGMENT_MARKER_PREFIX, PACKAGE_ROOT, listInstalledTargets, listLocalProfiles, loadProfile, resolveFragmentPath, resolveRuntimePaths, resolveUserPath, writeRuntimeFile, type NamedTarget, type ProfileSpec, type TargetSpec, loadInstalledTarget } from "./runtime";
 import { runTarget } from "./target";
@@ -31,7 +32,7 @@ const PATHS = resolveRuntimePaths();
 
 const KNOWN_FRONTMATTER_KEYS = new Set(["scope", "condition", "description", "globs", "alwaysApply"]);
 
-type ChangeType = "create" | "replace-block" | "prepend-block" | "append-block" | "noop";
+type ChangeType = "create" | "replace-block" | "prepend-block" | "append-block" | "adopt-span" | "noop";
 
 interface RenderPlan {
   targetName: string;
@@ -39,6 +40,8 @@ interface RenderPlan {
   profile: ProfileSpec;
   destinationResolved: string;
   composed: string;
+  block: string;
+  adoption?: AdoptionSpan;
   warnings: string[];
   finalContent: string;
   preExisting: boolean;
@@ -177,7 +180,7 @@ function assertNoTargetDestinationCollisions(targets: NamedTarget[]): void {
   process.exit(1);
 }
 
-async function loadComposableProfile(profileRef: string, agentName: string, targetName?: string): Promise<{ profile: ProfileSpec; composed: string; warnings: string[] }> {
+async function loadComposableProfile(profileRef: string, agentName: string, targetName?: string): Promise<{ profile: ProfileSpec; composed: string; warnings: string[]; adoption?: ProfileAdoption }> {
   if (isProfileV1Path(profileRef)) {
     const profilePath = resolveUserPath(profileRef);
     const profileV1 = await loadProfileManifest(profilePath);
@@ -191,7 +194,8 @@ async function loadComposableProfile(profileRef: string, agentName: string, targ
         description: profileV1.description,
         include: graph.nodes.map((node) => node.ref),
       },
-      composed: rendered.content.trim(),
+      composed: profileV1.adoption ? rendered.content : rendered.content.trim(),
+      ...(profileV1.adoption ? { adoption: profileV1.adoption } : {}),
       warnings: [
         ...graph.warnings,
         ...rendered.warnings,
@@ -220,9 +224,9 @@ function isProfileV1Path(input: string): boolean {
 }
 
 async function planTarget(name: string, target: TargetSpec, args: string[]): Promise<RenderPlan | null> {
-  const { profile, composed, warnings } = await loadComposableProfile(target.profile, target.agent, name);
+  const { profile, composed, warnings, adoption: adoptedProfile } = await loadComposableProfile(target.profile, target.agent, name);
   assertMarkerFreePayload(composed, `Target ${name}`);
-  const block = wrapManagedBlock(composed);
+  const block = adoptedProfile ? wrapAdoptedBlock(composed) : wrapManagedBlock(composed);
   const destinationResolved = resolveUserPath(target.destination);
 
   const destDir = target.destination.startsWith("./") ? process.cwd() : dirname(destinationResolved);
@@ -241,12 +245,23 @@ async function planTarget(name: string, target: TargetSpec, args: string[]): Pro
   assertValidManagedDocument(sourceInspection, `Target ${name} destination ${destinationResolved}`);
 
   const existingSpan = sourceInspection.spans.find((span) => span.owner === "gentlesmith");
-  const splice = spliceGentlesmithBytes(
-    sourceBytes,
-    sourceInspection,
-    Buffer.from(block, "utf8"),
-    target.mode === "prepend" ? "prepend" : "append",
-  );
+  let adoption: AdoptionSpan | undefined;
+  if (adoptedProfile && !existingSpan) {
+    // First apply of an adopted profile replaces the hand-written span in place;
+    // afterwards the region exists and the ordinary in-place replacement applies.
+    adoption = planAdoptionSpan(sourceBytes);
+    if (adoption.adoptedSha256 !== adoptedProfile.sourceSha256 || !adoption.adopted.equals(Buffer.from(composed, "utf8"))) {
+      throw new Error(`Target ${name} destination no longer holds the adopted bytes; run gentlesmith adopt --target ${name} again.`);
+    }
+  }
+  const splice = adoption
+    ? { bytes: composeAdoptionFinal(adoption, Buffer.from(block, "utf8")), changed: true }
+    : spliceGentlesmithBytes(
+      sourceBytes,
+      sourceInspection,
+      Buffer.from(block, "utf8"),
+      target.mode === "prepend" ? "prepend" : "append",
+    );
   const finalContent = Buffer.from(splice.bytes).toString("utf8");
   const finalInspection = inspectManagedRegions(finalContent);
   assertValidManagedDocument(finalInspection, `Target ${name} final document`);
@@ -254,7 +269,9 @@ async function planTarget(name: string, target: TargetSpec, args: string[]): Pro
     throw new Error(`Target ${name} final document must contain exactly one Gentlesmith managed region.`);
   }
 
-  const changeType: ChangeType = !preExisting
+  const changeType: ChangeType = adoption
+    ? "adopt-span"
+    : !preExisting
     ? "create"
     : !splice.changed
       ? "noop"
@@ -263,7 +280,9 @@ async function planTarget(name: string, target: TargetSpec, args: string[]): Pro
         : target.mode === "prepend"
           ? "prepend-block"
           : "append-block";
-  const preserved = existingSpan
+  const preserved = adoption
+    ? adoption.remainder.toString("utf8")
+    : existingSpan
     ? source.slice(0, existingSpan.range.utf16Start) + source.slice(existingSpan.range.utf16End)
     : source;
   const preservedLines = preserved.length === 0 ? 0 : preserved.split("\n").length;
@@ -274,6 +293,8 @@ async function planTarget(name: string, target: TargetSpec, args: string[]): Pro
     profile,
     destinationResolved,
     composed,
+    block,
+    ...(adoption ? { adoption } : {}),
     warnings,
     finalContent,
     preExisting,
@@ -284,13 +305,14 @@ async function planTarget(name: string, target: TargetSpec, args: string[]): Pro
 
 function summarize(plan: RenderPlan, apply: boolean) {
   const lines = plan.finalContent.split("\n").length;
-  const blockLines = wrapManagedBlock(plan.composed).split("\n").length;
+  const blockLines = plan.block.split("\n").length;
   const verb = apply ? "WRITE" : "WOULD";
   const actionLabel: Record<ChangeType, string> = {
     create: `${verb} CREATE`,
     "replace-block": `${verb} REPLACE BLOCK`,
     "prepend-block": `${verb} PREPEND BLOCK`,
     "append-block": `${verb} APPEND BLOCK`,
+    "adopt-span": `${verb} ADOPT HAND-WRITTEN SPAN`,
     noop: "NO CHANGES",
   };
 
@@ -745,6 +767,9 @@ Primary:
   gentlesmith browse             guided cockpit for forge/review/export
 
 Advanced:
+  gentlesmith adopt --target <name> [--out <draft-dir>] [--json]
+                                draft a verbatim profile from the hand-written destination
+                                and preview wrapping it in place (v1 apply/undo continue)
   gentlesmith v1 preview --profile <manifest> --target <name> --json
   gentlesmith v1 apply --profile <manifest> --target <name> --preview-hash <hash> --apply [--json]
   gentlesmith v1 recover --target <name> --apply
@@ -903,6 +928,11 @@ async function main() {
   if (command === "export") {
     const { runExport } = await import("./export");
     await runExport(rest);
+    return;
+  }
+  if (command === "adopt") {
+    const { runAdopt } = await import("./adopt");
+    await runAdopt(rest, { preview: (profile, name) => runProfileV1Preview(["--profile", profile, "--target", name], true) });
     return;
   }
   if (command === "v1") {
@@ -1384,12 +1414,22 @@ async function profileV1UndoAuthority(resources: ProfileV1UndoResources) {
   const own = inspectManagedRegionBytes(final).spans.filter(span => span.owner === "gentlesmith");
   if (own.length !== 1 || !resources.destination.bytes.equals(final)) throw new Error("Completed undo is not the exact applied own-region change.");
   const span = own[0]!;
+  const block = final.subarray(span.range.utf8Start, span.range.utf8End);
   const proof = proveWriteFootprint({ phase: "preview", identity, source: resources.destinationBefore.bytes,
     final, evidence: preflight.prepared.evidence, intent: { kind: "own-managed-splice",
-      placement: spec.mode === "prepend" ? "prepend" : "append", block: final.subarray(span.range.utf8Start, span.range.utf8End) } });
-  if (proof.status !== "allow") throw new Error(`Profile v1 inverse footprint blocked: ${proof.reason}`);
+      placement: spec.mode === "prepend" ? "prepend" : "append", block } });
+  let forwardProof: unknown = proof.status === "allow" ? proof.proof : undefined;
+  if (proof.status !== "allow") {
+    // An adopted span is not a plain splice; only its exact composed forward
+    // footprint may stand in, otherwise the original refusal is reported.
+    const adopted = inspectManagedRegionBytes(resources.destinationBefore.bytes).spans.some(own => own.owner === "gentlesmith")
+      ? undefined
+      : proveAdoptionFootprint({ identity, source: resources.destinationBefore.bytes, final, block, evidence: preflight.prepared.evidence });
+    if (adopted?.status !== "allow") throw new Error(`Profile v1 inverse footprint blocked: ${proof.reason}`);
+    forwardProof = adopted.proofs;
+  }
   const destinationPrepared = { ...preflight.prepared, identitySnapshots: [identity] };
-  const authority = { kind: "exact-own-transaction-inverse", forwardProof: proof.proof,
+  const authority = { kind: "exact-own-transaction-inverse", forwardProof,
     evidence: preflight.prepared.evidence.map(({ observedAt, ...batch }) => batch) };
   return { hash: createHash("sha256").update(JSON.stringify(authority)).digest("hex"),
     displayPaths: { bindingPath: preflight.prepared.identitySnapshots[0]!.canonicalPath, destinationPath: identity.canonicalPath },
@@ -1561,10 +1601,22 @@ async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec,
   const destinationIdentity = identities[1]!;
   if (destinationIdentity.exists !== destination.exists || (destination.exists
     && destinationIdentity.inodeKey !== `inode:${destination.dev}:${destination.ino}`)) throw new Error("Destination source identity mismatch.");
-  const splice = proveWriteFootprint({phase: "preview", identity: destinationIdentity, source: destination.bytes,
-    final: Buffer.from(plan.finalContent), evidence: preflight.prepared.evidence,
-    intent: {kind: "own-managed-splice", placement: candidate.mode === "prepend" ? "prepend" : "append", block: Buffer.from(wrapManagedBlock(plan.composed))} });
-  if (splice.status !== "allow") throw new Error(`Profile v1 write footprint blocked: ${splice.reason}`);
+  let footprint: unknown;
+  if (plan.adoption) {
+    // The selected-byte confirmation is the span planned from the reviewed bytes;
+    // its digest is inside the proofs, so the confirmed preview hash binds it.
+    const adopted = proveAdoptionFootprint({ identity: destinationIdentity, source: destination.bytes,
+      final: Buffer.from(plan.finalContent), block: Buffer.from(plan.block), evidence: preflight.prepared.evidence,
+      selectedByteConfirmationSha256: plan.adoption.selectedSha256 });
+    if (adopted.status !== "allow") throw new Error(`Profile v1 write footprint blocked: ${adopted.reason}`);
+    footprint = adopted.proofs;
+  } else {
+    const splice = proveWriteFootprint({phase: "preview", identity: destinationIdentity, source: destination.bytes,
+      final: Buffer.from(plan.finalContent), evidence: preflight.prepared.evidence,
+      intent: {kind: "own-managed-splice", placement: candidate.mode === "prepend" ? "prepend" : "append", block: Buffer.from(plan.block)} });
+    if (splice.status !== "allow") throw new Error(`Profile v1 write footprint blocked: ${splice.reason}`);
+    footprint = splice.proof;
+  }
   const oldProfile = parseDocument(target.bytes.toString()).get("profile");
   if (typeof oldProfile !== "string" || (binding !== target.bytes.toString()
     && !exactProfileScalarEdit(target.bytes.toString(), binding, oldProfile, candidate.profile))) throw new Error("Profile v1 binding footprint invalid.");
@@ -1575,7 +1627,7 @@ async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec,
     const info = await lstat(path);
     return {path, dev: info.dev, ino: info.ino};
   }));
-  const authority = { version: 1, registration, identities, ancestorIdentities, splice: splice.proof,
+  const authority = { version: 1, registration, identities, ancestorIdentities, splice: footprint,
     binding: {kind: "registered-profile-scalar", canonicalPath: registration.resource.canonicalPath,
       sourceSha256: registration.resource.sha256, finalSha256: createHash("sha256").update(binding).digest("hex")},
     evidence: preflight.prepared.evidence.map(({observedAt, ...batch}) => batch) };
@@ -1663,9 +1715,9 @@ async function runProfileV1Preview(args: string[], silent = false) {
     const own = inspectManagedRegionBytes(destinationSnapshot.bytes).spans.find(span => span.owner === "gentlesmith");
     view = { bindingBefore: reviewBytes(targetSnapshot.bytes), bindingAfter: binding,
       controlledBefore: own ? reviewBytes(destinationSnapshot.bytes.subarray(own.range.utf8Start, own.range.utf8End)) : "",
-      controlledAfter: wrapManagedBlock(plan.composed), destination: plan.destinationResolved,
+      controlledAfter: plan.block, destination: plan.destinationResolved,
       display: { ...authority.displayPaths, profileName: profile.name, agent: installed.spec.agent,
-        instructionsBefore: guideInstructionBody(destinationSnapshot.bytes), instructionsAfter: guideInstructionBody(Buffer.from(wrapManagedBlock(plan.composed))),
+        instructionsBefore: guideInstructionBody(destinationSnapshot.bytes), instructionsAfter: guideInstructionBody(Buffer.from(plan.block)),
         requiresExactReview: guideInstructionBody(destinationSnapshot.bytes) === undefined || !Buffer.from(targetSnapshot.bytes.toString("utf8")).equals(targetSnapshot.bytes) } };
     if (installed.spec.profile !== profilePath) {
       changes.push({ kind: "binding", from: installed.spec.profile, to: profilePath });

@@ -5,6 +5,8 @@ import { stringify as stringifyYAML } from "yaml";
 import { BLOCK_END, BLOCK_START } from "../../bin/runtime";
 import { inspectManagedRegionBytes, spliceGentlesmithBytes } from "../domain/managed-regions";
 import { findMarkdownH2ByteSections } from "../domain/markdown-h2-sections";
+import type { OwnershipEvidenceBatch } from "../domain/ownership";
+import { proveWriteFootprint, type WriteFootprintIdentity, type WriteFootprintIntent, type WriteFootprintProof } from "../domain/write-footprint";
 
 export type AdoptionRefusalCode =
   | "empty" | "not-utf8" | "byte-order-mark" | "malformed-markers" | "gentlesmith-region-present"
@@ -103,6 +105,36 @@ export function wrapAdoptedBlock(body: string): string {
 
 export function composeAdoptionFinal(span: AdoptionSpan, block: Uint8Array): Buffer {
   return Buffer.from(spliceGentlesmithBytes(span.remainder, inspectManagedRegionBytes(span.remainder), block, "prepend").bytes);
+}
+
+/** Adoption is two existing footprints composed: delete the selected unmarked span,
+ * then prepend our region to what remains. No new write kind is involved. */
+export function proveAdoptionFootprint(input: {
+  identity: WriteFootprintIdentity; source: Uint8Array; final: Uint8Array; block: Uint8Array;
+  evidence: readonly OwnershipEvidenceBatch[]; selectedByteConfirmationSha256?: string;
+}): { status: "allow"; proofs: WriteFootprintProof[] } | { status: "block"; reason: string } {
+  let span: AdoptionSpan;
+  try { span = planAdoptionSpan(input.source); }
+  catch (error) { return { status: "block", reason: error instanceof AdoptionRefusal ? `adoption-${error.code}` : "adoption-span-invalid" }; }
+  if (!composeAdoptionFinal(span, input.block).equals(Buffer.from(input.final))) return { status: "block", reason: "adoption-composition-mismatch" };
+  const operations: Array<{ source: Uint8Array; final: Uint8Array; intent: WriteFootprintIntent }> = [
+    { source: input.source, final: span.remainder,
+      intent: { kind: "manual-span-delete", selection: { kind: "unmarked", start: span.deleteStart, end: span.deleteEnd } } },
+    { source: span.remainder, final: input.final, intent: { kind: "own-managed-splice", placement: "prepend", block: input.block } },
+  ];
+  const proofs: WriteFootprintProof[] = [];
+  for (const operation of operations) {
+    const base = { identity: input.identity, evidence: input.evidence, ...operation };
+    const preview = proveWriteFootprint({ ...base, phase: "preview" });
+    if (preview.status !== "allow") return preview;
+    if (input.selectedByteConfirmationSha256 !== undefined) {
+      const applied = proveWriteFootprint({ ...base, phase: "apply", reviewedProofSha256: preview.proof.sha256,
+        selectedByteConfirmationSha256: operation.intent.kind === "manual-span-delete" ? input.selectedByteConfirmationSha256 : undefined });
+      if (applied.status !== "allow") return applied;
+    }
+    proofs.push(preview.proof);
+  }
+  return { status: "allow", proofs };
 }
 
 export function buildAdoptionDraft(input: { adopted: Buffer; profileName: string; targetName: string }): AdoptionDraft {
