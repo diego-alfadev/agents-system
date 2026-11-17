@@ -248,6 +248,21 @@ describe("gentlesmith adopt", () => {
     } finally { await rm(s.root, { recursive: true, force: true }); }
   });
 
+  test.each([["with", `${HAND_WRITTEN}\n`], ["without", HAND_WRITTEN]])(
+    "status reports an applied adoption %s a trailing newline in sync, then drift after a one-byte edit", async (_label, original) => {
+      const s = await cli(original);
+      try {
+        const adopted = ok(s.run(["adopt", "--target", "claude", "--json"]));
+        expect(ok(s.command(adopted.nextActionJson)).status).toBe("applied");
+        const status = () => ok(s.run(["status", "--json"])).targets.find((target: { name: string }) => target.name === "claude");
+        const synced = status();
+        expect([synced.syncState, synced.warnings]).toEqual(["in-sync", []]);
+        const after = await readFile(s.destination, "utf8");
+        await writeFile(s.destination, after.replace("Be direct.", "Be direcT."));
+        expect(status().syncState).toBe("drifted");
+      } finally { await rm(s.root, { recursive: true, force: true }); }
+    });
+
   test("refuses a missing target with the exact registration command", async () => {
     const s = await cli(`${HAND_WRITTEN}\n`, { install: false });
     try {
