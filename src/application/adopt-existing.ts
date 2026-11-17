@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { stringify as stringifyYAML } from "yaml";
 import { BLOCK_END, BLOCK_START } from "../../bin/runtime";
@@ -176,10 +176,16 @@ export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): 
     if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`Draft directory already exists: ${outDir}; choose another --out.`);
     throw error;
   }
-  await mkdir(join(outDir, "sections"));
-  for (const file of draft.files) await writeFile(join(outDir, file.ref), file.bytes, { flag: "wx", mode: 0o600 });
   const manifestPath = join(outDir, "gentlesmith.profile.yaml");
-  await writeFile(manifestPath, draft.manifest, { flag: "wx", mode: 0o600 });
+  try {
+    await mkdir(join(outDir, "sections"));
+    for (const file of draft.files) await writeFile(join(outDir, file.ref), file.bytes, { flag: "wx", mode: 0o600 });
+    await writeFile(manifestPath, draft.manifest, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    // The exclusive mkdir above proves this run created outDir, so removing it is safe.
+    await rm(outDir, { recursive: true, force: true });
+    throw error;
+  }
   return manifestPath;
 }
 

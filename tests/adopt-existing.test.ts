@@ -131,6 +131,16 @@ describe("adoption draft", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  test("leaves no partial draft directory when a write fails midway", async () => {
+    const root = await mkdtemp(join(tmpdir(), "adopt-draft-"));
+    try {
+      const draft = buildAdoptionDraft({ adopted: Buffer.from("Text\n\n## Two\n\nBody\n"), profileName: "p", targetName: "claude" });
+      draft.files[1]!.ref = "sections/missing-subdir/02-two.md";
+      await expect(writeAdoptionDraft(join(root, "draft"), draft)).rejects.toThrow("ENOENT");
+      expect(await readdir(root)).toEqual([]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   test("the verbatim renderer rejects gentle-ai marker literals instead of emitting them", async () => {
     const root = await mkdtemp(join(tmpdir(), "adopt-draft-"));
     try {
