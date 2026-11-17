@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { renderManagedMarkdown } from "../src/adapters/markdown-managed-block";
 import { createTargetDefinition } from "../src/application/target-registration";
 import { AdoptionRefusal, buildAdoptionDraft, planAdoptionSpan, writeAdoptionDraft } from "../src/application/adopt-existing";
+import { containsGentleAiMarkerLiteral } from "../src/domain/managed-regions";
 import { loadProfileManifest, parseProfileManifest } from "../src/domain/profile";
 import { buildResourceGraph } from "../src/domain/resource-graph";
 
@@ -150,6 +151,13 @@ describe("adoption draft", () => {
       graph.nodes[0]!.rawBody = "Mention <!-- /gentle-ai:persona here\n";
       expect(() => renderManagedMarkdown({ graph, targetName: "claude" })).toThrow("gentle-ai marker literal");
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  test.each([
+    ["<!-- gentle-ai:persona", true], ["x <!-- /gentle-ai:persona -->", true],
+    ["<!-- gentle-ai-overlay:gentlesmith -->", false], ["gentle-ai: prose", false],
+  ])("containsGentleAiMarkerLiteral(%p) is %p", (text, expected) => {
+    expect(containsGentleAiMarkerLiteral(text)).toBe(expected);
   });
 
   test("parseProfileManifest rejects a malformed adoption block", () => {

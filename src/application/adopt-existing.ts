@@ -3,7 +3,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { stringify as stringifyYAML } from "yaml";
 import { BLOCK_END, BLOCK_START } from "../../bin/runtime";
-import { inspectManagedRegionBytes, spliceGentlesmithBytes } from "../domain/managed-regions";
+import { containsGentleAiMarkerLiteral, inspectManagedRegionBytes, spliceGentlesmithBytes } from "../domain/managed-regions";
 import { findMarkdownH2ByteSections } from "../domain/markdown-h2-sections";
 import type { OwnershipEvidenceBatch } from "../domain/ownership";
 import { proveWriteFootprint, type WriteFootprintIdentity, type WriteFootprintIntent, type WriteFootprintProof } from "../domain/write-footprint";
@@ -79,8 +79,7 @@ export function planAdoptionSpan(source: Uint8Array): AdoptionSpan {
   if (blank(prefix)) {
     throw new AdoptionRefusal("nothing-unmanaged", "Destination holds only foreign managed regions; there is no hand-written content to adopt.");
   }
-  const text = prefix.toString("utf8");
-  if (text.includes("<!-- gentle-ai:") || text.includes("<!-- /gentle-ai:")) {
+  if (containsGentleAiMarkerLiteral(prefix.toString("utf8"))) {
     throw new AdoptionRefusal("foreign-marker-literal",
       "Hand-written content contains a literal gentle-ai marker string; gentle-ai may delete or rewrite it on its next sync. Remove or reword it, then adopt again.");
   }

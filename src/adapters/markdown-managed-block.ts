@@ -1,5 +1,6 @@
 import type { RenderedTargetOutput } from "./target-adapter";
 import type { ResourceGraph, ResourceGraphNode } from "../domain/resource-graph";
+import { containsGentleAiMarkerLiteral } from "../domain/managed-regions";
 
 export function renderManagedMarkdown(input: {
   graph: ResourceGraph;
@@ -33,9 +34,8 @@ function renderVerbatimMarkdown(graph: ResourceGraph): RenderedTargetOutput {
     }
     content += node.rawBody;
   }
-  // gentle-ai deletes unpaired markers anywhere in a file it syncs, so emitting
-  // one from our region would let another manager rewrite our content.
-  if (content.includes("<!-- gentle-ai:") || content.includes("<!-- /gentle-ai:")) {
+  // Emitting one from our region would let another manager rewrite our content.
+  if (containsGentleAiMarkerLiteral(content)) {
     throw new Error("Verbatim render contains a gentle-ai marker literal; refusing to emit it.");
   }
   return { content, warnings: graph.warnings };
