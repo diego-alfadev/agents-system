@@ -28,6 +28,7 @@ Run an uncertain parser probe only with a disposable HOME/runtime and no live ta
 | `GS import --source <owned-source.md> --out <approved-new-directory> --name <name> --json` | Write a draft manifest and artifacts. Returns `manifest`, `artifacts`, `warnings`, `nextCommands`, `nextStep`. `--dry-run` is available. |
 | `GS v1 render --profile <manifest.yaml> --target <agent>` | Render profile instructions; not the final destination merge preview. |
 | `GS v1 preview --profile <manifest.yaml> --target <installed-name> --json` | Save preview bookkeeping, without changing binding or destination. |
+| `GS adopt --target <installed-name> [--out <new-directory>] --json` | For a destination that already holds hand-written instructions: write a verbatim draft (preamble plus one artifact per H2) and save a v1 preview that wraps those exact bytes in place. It does not change binding or destination. |
 | `GS guide --profile <manifest.yaml> --target <installed-name>` | TTY-only review/apply/undo; saving the review is a separate opt-in. Not an agent subprocess interface. |
 
 `init` and target setup mutate runtime state and are separate from discovery. Do not silently bootstrap, adopt a target, or default to Codex. Distinguish an agent kind used for import/render from the installed target name used for deployment. Current supported deployment modes are `managed-block` and `prepend`; unsupported OpenCode/per-fragment modes remain inspection/proposal-only, not permission for native-file edits.
@@ -37,6 +38,10 @@ Run an uncertain parser probe only with a disposable HOME/runtime and no live ta
 Use an explicitly selected existing manifest, or find starters only in known, authorized locations. There is no noninteractive profile marketplace command. Do not invent an available finance profile or imply that instructions certify financial competence.
 
 For a new profile, use the current agent to prepare a small owned instruction source in the approved output location, then import it. Keep import target-neutral unless target-specific capability discovery was requested; only then add the supported `--target` agent kind. Inspect the returned manifest, warnings and privacy before proposing deployment. Preserve the starter and its resource provenance when deriving a new draft; do not flatten an existing profile through render/import or copy private host bindings into a public profile. Consult the selected engine's `PROFILE_V1.md` under its reported `packageRoot` when editing a bundle; if unavailable, do not invent its schema.
+
+### Adopt an existing hand-written file
+
+Prefer `adopt` over a plain v1 preview when the installed target's destination already holds hand-written instructions; a plain prepend would duplicate them. Its JSON returns `draft`, `adoption` (selected and adopted byte digests), `changes`, `conflicts`, `previewHash`, `previewPath`, `nextAction` and `nextActionJson`. Continue with the same bound apply and undo flow as any v1 preview. A refusal (split hand-written text around foreign regions, an existing Gentlesmith region, an empty file, malformed markers, a literal gentle-ai marker in the text, or blocked ownership) writes nothing. Report it; do not edit the file to work around it.
 
 ### Investigate unwanted behavior
 

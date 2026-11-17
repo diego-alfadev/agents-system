@@ -373,6 +373,43 @@ The conflict-free JSON undo preview adds `nextActionJson` alongside the unchange
 
 Backups and forward/undo receipts remain under `transactions/profile-v1/completed/<target>-<original-preview-hash>/`. Repeating the exact undo validates the restored state before reporting unchanged; the old forward apply receipt cannot replay afterward. Drift, tampering, unsupported paths and incomplete undo fail closed. An interrupted completed undo retains evidence for inspection and has no automatic resume in this beta; `v1 recover` is only for interrupted forward apply. Coach rollback remains a separate flow. As with forward apply, do not run non-cooperating writers concurrently: final-check-to-rename/unlink is not a filesystem compare-and-swap.
 
+### Adopt an existing hand-written file
+
+When the destination already holds hand-written instructions, prepending a managed block would make the agent read every instruction twice. `adopt` takes ownership of those bytes instead, without changing what the agent reads:
+
+```bash
+gentlesmith adopt --target claude --json            # writes a draft, then returns a v1 preview
+# review, then run the returned nextActionJson (a normal v1 apply)
+gentlesmith v1 undo claude --transaction <preview-hash> --json   # optional exact undo
+```
+
+The target must be installed, enabled, registered and in `managed-block` or `prepend` mode; otherwise `adopt` fails and names the `target add` or `target adopt` command to run. It reads the target destination and drafts a profile (default `$GENTLESMITH_HOME/drafts/adopted-<target>/`, or `--out`, which must not exist) with one artifact for the text before the first `## ` heading (including an H1), when present, and one artifact per H2 section. Each artifact body is the exact bytes of its span. The manifest carries `adoption: { render: verbatim, sourceSha256 }`, so rendering concatenates the raw artifact bodies with no added headings, trimming or separators. Profiles without `adoption` render exactly as before.
+
+The preview is the ordinary v1 transaction: the plan deletes the selected unmarked span (`manual-span-delete`) and prepends the Gentlesmith region to what remains (`own-managed-splice`). Both proofs, including the digest of the selected bytes, are bound into the preview hash that apply confirms. After apply the file is the original with marker lines around the adopted bytes:
+
+```text
+<!-- gentle-ai-overlay:gentlesmith -->
+…adopted bytes, unchanged…
+<!-- /gentle-ai-overlay:gentlesmith -->
+```
+
+Separator rules:
+
+- The close marker starts its own line. If the adopted bytes do not end with a newline, one is added before it.
+- When the whole file is adopted, nothing follows the close marker.
+- Before foreign regions, the region is followed by the existing blank-line separator. If the original prefix ended with a blank line, one of its newlines stays outside the region and the result differs from the original only by the two marker lines. Otherwise one newline is added.
+
+Only one contiguous unmanaged span can be adopted: either the whole file, or text before well-formed foreign regions such as `<!-- gentle-ai:<id> -->` pairs (nested pairs included). Foreign regions stay byte-identical. `adopt` refuses and writes nothing when:
+
+- the hand-written text is split around foreign regions;
+- the file already contains a Gentlesmith region;
+- the file is empty or whitespace-only, starts with a byte-order mark, or is not UTF-8;
+- markers are malformed;
+- the adopted text contains a literal `<!-- gentle-ai:` or `<!-- /gentle-ai:` string, which gentle-ai may delete on its next sync;
+- the ownership preflight blocks. In that case its own draft is removed.
+
+Once the region exists, previewing the adopted profile again plans no change. If the hand-written bytes change before apply, the preview refuses and asks you to run `adopt` again.
+
 ### Recovery before transaction publication
 
 Apply stages private backups and a sealed journal before publishing the transaction.
