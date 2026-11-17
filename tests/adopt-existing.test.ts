@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { renderManagedMarkdown } from "../src/adapters/markdown-managed-block";
@@ -182,7 +182,8 @@ async function cli(destinationBytes: string | null, options: { install?: boolean
   const run = (args: string[]) => Bun.spawnSync({ cmd: [process.execPath, "run", join(repo, "bin", "distribute.ts"), ...args],
     cwd: root, env, stdout: "pipe", stderr: "pipe" });
   const command = (line: string) => run(line.replace(/^gentlesmith /, "").split(" ").map(arg => arg.replace(/^'|'$/g, "")));
-  return { root, runtime, home, destination, run, command, draftDir: join(runtime, "drafts", "adopted-claude") };
+  const draftEntries = async () => existsSync(join(runtime, "drafts")) ? readdir(join(runtime, "drafts")) : [];
+  return { root, runtime, home, destination, run, command, draftEntries };
 }
 
 function ok(result: { exitCode: number; stderr: Uint8Array; stdout: Uint8Array }) {
@@ -243,7 +244,7 @@ describe("gentlesmith adopt", () => {
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr.toString()).toContain(message);
       expect(await readFile(s.destination, "utf8")).toBe(original);
-      expect(existsSync(s.draftDir)).toBe(false);
+      expect(await s.draftEntries()).toEqual([]);
       expect(existsSync(join(s.runtime, "previews"))).toBe(false);
     } finally { await rm(s.root, { recursive: true, force: true }); }
   });
@@ -263,13 +264,48 @@ describe("gentlesmith adopt", () => {
       } finally { await rm(s.root, { recursive: true, force: true }); }
     });
 
+  test("planning refuses an adopted profile whose destination bytes changed, writing nothing", async () => {
+    const s = await cli(`${HAND_WRITTEN}\n`);
+    try {
+      const adopted = ok(s.run(["adopt", "--target", "claude", "--json"]));
+      const edited = `${HAND_WRITTEN}\nEdited after adopt.\n`;
+      await writeFile(s.destination, edited);
+      const preview = ok(s.run(["v1", "preview", "--profile", adopted.draft.manifest, "--target", "claude", "--json"]));
+      expect(preview.changes).toEqual([]);
+      expect(preview.conflicts).toEqual(["Target claude destination no longer holds the adopted bytes; run gentlesmith adopt --target claude again."]);
+      expect(preview.previewHash).toBeUndefined();
+      expect(preview.nextActionJson).toBeUndefined();
+      expect(await readFile(s.destination, "utf8")).toBe(edited);
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
+  test("the documented recovery works: a stale apply is refused, adopt runs again, and the new apply wraps the edited bytes", async () => {
+    const s = await cli(`${HAND_WRITTEN}\n`);
+    try {
+      const first = ok(s.run(["adopt", "--target", "claude", "--json"]));
+      const edited = `${HAND_WRITTEN}\nEdited after adopt.\n`;
+      await writeFile(s.destination, edited);
+      const stale = s.command(first.nextActionJson);
+      expect(stale.exitCode).not.toBe(0);
+      expect(stale.stderr.toString()).toContain("run gentlesmith adopt --target claude again");
+      expect(await readFile(s.destination, "utf8")).toBe(edited);
+
+      const second = ok(s.run(["adopt", "--target", "claude", "--json"]));
+      expect(first.draft.directory).toBe(join(s.runtime, "drafts", `adopted-claude-${sha256(`${HAND_WRITTEN}\n`).slice(0, 12)}`));
+      expect(second.draft.directory).toBe(join(s.runtime, "drafts", `adopted-claude-${sha256(edited).slice(0, 12)}`));
+      expect(existsSync(first.draft.manifest)).toBe(true);
+      expect(ok(s.command(second.nextActionJson)).status).toBe("applied");
+      expect(await readFile(s.destination, "utf8")).toBe(`${START}\n${edited}${END}`);
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
   test("refuses a missing target with the exact registration command", async () => {
     const s = await cli(`${HAND_WRITTEN}\n`, { install: false });
     try {
       const result = s.run(["adopt", "--target", "claude"]);
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr.toString()).toContain("gentlesmith target add claude");
-      expect(existsSync(s.draftDir)).toBe(false);
+      expect(await s.draftEntries()).toEqual([]);
     } finally { await rm(s.root, { recursive: true, force: true }); }
   });
 
@@ -281,7 +317,7 @@ describe("gentlesmith adopt", () => {
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr.toString()).toContain("ownership");
       expect(await readFile(s.destination, "utf8")).toBe(original);
-      expect(existsSync(s.draftDir)).toBe(false);
+      expect(await s.draftEntries()).toEqual([]);
       expect(existsSync(join(s.runtime, "previews", "profile-v1"))).toBe(false);
       expect(existsSync(join(s.root, "executed"))).toBe(false);
     } finally { await rm(s.root, { recursive: true, force: true }); }

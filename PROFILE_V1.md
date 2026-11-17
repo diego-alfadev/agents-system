@@ -383,7 +383,7 @@ gentlesmith adopt --target claude --json            # writes a draft, then retur
 gentlesmith v1 undo claude --transaction <preview-hash> --json   # optional exact undo
 ```
 
-The target must be installed, enabled, registered and in `managed-block` or `prepend` mode; otherwise `adopt` fails and names the `target add` or `target adopt` command to run. It reads the target destination and drafts a profile (default `$GENTLESMITH_HOME/drafts/adopted-<target>/`, or `--out`, which must not exist) with one artifact for the text before the first `## ` heading (including an H1), when present, and one artifact per H2 section. Each artifact body is the exact bytes of its span. The manifest carries `adoption: { render: verbatim, sourceSha256 }`, so rendering concatenates the raw artifact bodies with no added headings, trimming or separators. Profiles without `adoption` render exactly as before.
+The target must be installed, enabled, registered and in `managed-block` or `prepend` mode; otherwise `adopt` fails and names the `target add` or `target adopt` command to run. It reads the target destination and drafts a profile (default `$GENTLESMITH_HOME/drafts/adopted-<target>-<first 12 hex of the adopted bytes' SHA-256>/`, or `--out`; the directory must not exist) with one artifact for the text before the first `## ` heading (including an H1), when present, and one artifact per H2 section. Each artifact body is the exact bytes of its span. The manifest carries `adoption: { render: verbatim, sourceSha256 }`, so rendering concatenates the raw artifact bodies with no added headings, trimming or separators. Profiles without `adoption` render exactly as before.
 
 The preview is the ordinary v1 transaction: the plan deletes the selected unmarked span (`manual-span-delete`) and prepends the Gentlesmith region to what remains (`own-managed-splice`). Both proofs, including the digest of the selected bytes, are bound into the preview hash that apply confirms. After apply the file is the original with marker lines around the adopted bytes:
 
@@ -408,7 +408,7 @@ Only one contiguous unmanaged span can be adopted: either the whole file, or tex
 - the adopted text contains a literal `<!-- gentle-ai:` or `<!-- /gentle-ai:` string, which gentle-ai may delete on its next sync;
 - the ownership preflight blocks. In that case its own draft is removed.
 
-Once the region exists, previewing the adopted profile again plans no change. If the hand-written bytes change before apply, the preview refuses and asks you to run `adopt` again.
+Once the region exists, previewing the adopted profile again plans no change. If the hand-written bytes change before apply, the preview and apply refuse and ask you to run `adopt` again; the changed bytes get a new default draft directory, and earlier drafts are left untouched. Running `adopt` again over unchanged bytes refuses because that draft already exists; preview it, or pass a new `--out`.
 
 ### Recovery before transaction publication
 

@@ -45,7 +45,9 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
   }
   const span = planAdoptionSpan(source);
   const draft = buildAdoptionDraft({ adopted: span.adopted, profileName: `adopted-${name}`, targetName: name });
-  const outDir = resolveUserPath(options.out ?? join(paths.runtimeHome, "drafts", `adopted-${name}`));
+  // The digest suffix lets a re-adopt after the hand-written bytes changed write a fresh
+  // draft without touching one an earlier transaction may reference.
+  const outDir = resolveUserPath(options.out ?? join(paths.runtimeHome, "drafts", `adopted-${name}-${span.adoptedSha256.slice(0, 12)}`));
   const manifest = await writeAdoptionDraft(outDir, draft);
 
   let report: PreviewReport;
