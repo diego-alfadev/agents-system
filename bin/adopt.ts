@@ -2,9 +2,8 @@
 
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { loadInstalledTarget, resolveRuntimePaths, resolveUserPath, targetRegistrationReviewCommand } from "./runtime";
-import { buildAdoptionDraft, planAdoptionSpan, writeAdoptionDraft } from "../src/application/adopt-existing";
-import { readTargetRegistration } from "../src/application/target-registration";
+import { resolveRuntimePaths, resolveUserPath } from "./runtime";
+import { buildAdoptionDraft, checkAdoptionTarget, planAdoptionSpan, writeAdoptionDraft } from "../src/application/adopt-existing";
 
 const USAGE = "Usage: gentlesmith adopt --target <installed-target> [--out <draft-dir>] [--json]";
 
@@ -25,20 +24,9 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
   const paths = resolveRuntimePaths();
   const name = options.target;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) throw new Error(`Invalid target name: ${name}`);
-  const installed = await loadInstalledTarget(paths, name);
-  if (!installed) throw new Error(`Target not installed: ${name}. Install and register it first: gentlesmith target add ${name}`);
-  if (installed.spec.enabled !== true) throw new Error(`Target is disabled or lacks an explicit enabled: true binding: ${name}`);
-  if (installed.spec.mode !== "managed-block" && installed.spec.mode !== "prepend") {
-    throw new Error(`Adopt supports managed-block or prepend targets; ${name} uses ${installed.spec.mode}.`);
-  }
-  let registration: Awaited<ReturnType<typeof readTargetRegistration>>;
-  try { registration = await readTargetRegistration(paths.runtimeHome, name); }
-  catch (error) {
-    throw new Error(`Target ${name} registration is stale or invalid; inspect it with ${targetRegistrationReviewCommand(paths, name)}. ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (registration === null) throw new Error(`Target ${name} is not registered. Review registration first: ${targetRegistrationReviewCommand(paths, name)}`);
-
-  const destination = resolveUserPath(installed.spec.destination);
+  const target = await checkAdoptionTarget(paths, name);
+  if (!target.ok) throw new Error(target.message);
+  const { installed, destination } = target;
   let source: Buffer;
   try { source = await readFile(destination); }
   catch (error) {

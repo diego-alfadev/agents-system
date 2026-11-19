@@ -2,10 +2,14 @@ import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { stringify as stringifyYAML } from "yaml";
-import { BLOCK_END, BLOCK_START } from "../../bin/runtime";
+import {
+  BLOCK_END, BLOCK_START, loadInstalledTarget, resolveUserPath, targetRegistrationReviewCommand,
+  type NamedTarget, type RuntimePaths,
+} from "../../bin/runtime";
 import { containsGentleAiMarkerLiteral, inspectManagedRegionBytes, spliceGentlesmithBytes } from "../domain/managed-regions";
 import { findMarkdownH2ByteSections } from "../domain/markdown-h2-sections";
 import type { OwnershipEvidenceBatch } from "../domain/ownership";
+import { readTargetRegistration } from "./target-registration";
 import { proveWriteFootprint, type WriteFootprintIdentity, type WriteFootprintIntent, type WriteFootprintProof } from "../domain/write-footprint";
 
 export type AdoptionRefusalCode =
@@ -42,6 +46,37 @@ export interface AdoptionDraft {
   manifest: string;
   files: Array<{ ref: string; bytes: Buffer }>;
   artifacts: AdoptionDraftArtifact[];
+}
+
+export type AdoptionTargetCheck =
+  | { ok: true; installed: NamedTarget; destination: string }
+  | { ok: false; code: "not-installed" | "disabled" | "unsupported-mode" | "unregistered" | "registration-invalid";
+      message: string; installed?: NamedTarget; registrationCommand?: string };
+
+/** Target preconditions shared by `adopt` and `guide --check`, so the two cannot disagree. Reads only. */
+export async function checkAdoptionTarget(paths: RuntimePaths, name: string): Promise<AdoptionTargetCheck> {
+  const installed = await loadInstalledTarget(paths, name);
+  if (!installed) {
+    return { ok: false, code: "not-installed", message: `Target not installed: ${name}. Install and register it first: gentlesmith target add ${name}` };
+  }
+  if (installed.spec.enabled !== true) {
+    return { ok: false, code: "disabled", installed, message: `Target is disabled or lacks an explicit enabled: true binding: ${name}` };
+  }
+  if (installed.spec.mode !== "managed-block" && installed.spec.mode !== "prepend") {
+    return { ok: false, code: "unsupported-mode", installed, message: `Adopt supports managed-block or prepend targets; ${name} uses ${installed.spec.mode}.` };
+  }
+  const registrationCommand = targetRegistrationReviewCommand(paths, name);
+  let registered: boolean;
+  try { registered = (await readTargetRegistration(paths.runtimeHome, name)) !== null; }
+  catch (error) {
+    return { ok: false, code: "registration-invalid", installed, registrationCommand,
+      message: `Target ${name} registration is stale or invalid; inspect it with ${registrationCommand}. ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (!registered) {
+    return { ok: false, code: "unregistered", installed, registrationCommand,
+      message: `Target ${name} is not registered. Review registration first: ${registrationCommand}` };
+  }
+  return { ok: true, installed, destination: resolveUserPath(installed.spec.destination) };
 }
 
 const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
