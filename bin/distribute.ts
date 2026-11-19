@@ -748,6 +748,9 @@ Primary:
   gentlesmith export --public    fail if the profile is not safe for public sharing
   retired target writer    preview profile switch (writes only with --apply)
   gentlesmith status [--json]    observe desired/live own-region state; read-only
+  gentlesmith guide --check [--target <id>] [--json]
+                                read-only: detect each target's case and print the exact next
+                                command and what it will change (no TTY needed)
   gentlesmith guide [--profile <manifest.yaml>] [--target <installed-name>] [--details]
                                 interactively review/apply one target; optional exact undo
                                 requires an interactive terminal (exits 1 otherwise)
@@ -835,6 +838,16 @@ export function createGuideOperations(): GuideOperations {
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
 
+  if (command === "guide" && rest.includes("--check")) {
+    const { runGuideCheck } = await import("./guide");
+    const { checkGuideTargets } = await import("../src/application/guide-check");
+    await runGuideCheck(rest, target => checkGuideTargets(PATHS, { target }, {
+      home: process.env.HOME ?? homedir(),
+      observeGentleAi: createGentleAiVersionObserver({ path: process.env.PATH ?? "", cwd: process.cwd() }),
+      supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS,
+    }));
+    return;
+  }
   if (command === "guide") {
     const { runGuide } = await import("./guide");
     const exitCode = await runGuide(rest, createGuideOperations());

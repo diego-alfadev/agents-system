@@ -1,0 +1,188 @@
+import { lstat, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  listInstalledTargets, listTargetTemplates, resolveUserPath,
+  type NamedTarget, type RuntimePaths, type TargetSpec,
+} from "../../bin/runtime";
+import { parseGentleAiState, type GentleAiVersionObservation } from "../adapters/local-manager-ownership-evidence";
+import { inspectManagedRegionBytes } from "../domain/managed-regions";
+import { AdoptionRefusal, checkAdoptionTarget, planAdoptionSpan } from "./adopt-existing";
+import { observeDeploymentStatus, type TargetStatus } from "./deployment-status";
+
+export const GUIDE_CHECK_SCHEMA = "gentlesmith.guide-check/v1";
+export type GuideCase =
+  | "empty" | "hand-written" | "gentle-ai-only" | "legacy-gentlesmith"
+  | "managed-in-sync" | "managed-drifted" | "refused";
+export interface GuideNext { command: string | null; writes: string }
+export interface GuideCheckEntry { target: string; path: string | null; case: GuideCase; reason: string; next: GuideNext }
+export interface GuideCheckReport { schema: typeof GUIDE_CHECK_SCHEMA; targets: GuideCheckEntry[] }
+
+export interface GuideCheckDependencies {
+  home: string;
+  observeGentleAi: () => Promise<GentleAiVersionObservation>;
+  supportedGentleAiVersions: readonly string[];
+}
+
+const DEFAULT_TEMPLATES = ["claude", "codex", "opencode"];
+const NOTHING: GuideNext = { command: null, writes: "nothing" };
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+/** Read-only: classifies each target's destination and names the existing command to run next. */
+export async function checkGuideTargets(
+  paths: RuntimePaths, options: { target?: string }, deps: GuideCheckDependencies,
+): Promise<GuideCheckReport> {
+  const installed = await listInstalledTargets(paths);
+  const templates = await listTargetTemplates(paths);
+  const candidates: Array<{ target: NamedTarget; installed: boolean } | { missing: string }> = [];
+  if (options.target) {
+    const own = installed.find(target => target.name === options.target);
+    const template = templates.find(target => target.name === options.target);
+    candidates.push(own ? { target: own, installed: true } : template ? { target: template, installed: false } : { missing: options.target });
+  } else if (installed.length > 0) {
+    candidates.push(...installed.map(target => ({ target, installed: true })));
+  } else {
+    candidates.push(...templates.filter(target => DEFAULT_TEMPLATES.includes(target.name)).map(target => ({ target, installed: false })));
+  }
+
+  let gentleAi: Promise<string | undefined> | undefined;
+  let status: Promise<TargetStatus[]> | undefined;
+  const context: Context = {
+    paths,
+    gentleAiRefusal: () => gentleAi ??= gentleAiRefusal(deps),
+    status: async name => (await (status ??= observeDeploymentStatus(paths).then(report => report.targets))).find(item => item.name === name),
+  };
+  const targets: GuideCheckEntry[] = [];
+  for (const candidate of candidates) {
+    if ("missing" in candidate) {
+      targets.push({ target: candidate.missing, path: null, case: "refused",
+        reason: `No installed target or built-in template is named ${candidate.missing}. List them with gentlesmith target list.`, next: NOTHING });
+      continue;
+    }
+    try { targets.push(await checkTarget(candidate.target, candidate.installed, context)); }
+    catch (error) {
+      targets.push({ target: candidate.target.name, path: safeDestination(candidate.target.spec), case: "refused",
+        reason: `The target could not be inspected: ${error instanceof Error ? error.message : String(error)}`, next: NOTHING });
+    }
+  }
+  return { schema: GUIDE_CHECK_SCHEMA, targets };
+}
+
+interface Context {
+  paths: RuntimePaths;
+  gentleAiRefusal(): Promise<string | undefined>;
+  status(name: string): Promise<TargetStatus | undefined>;
+}
+
+async function checkTarget(target: NamedTarget, installed: boolean, context: Context): Promise<GuideCheckEntry> {
+  const { name, spec } = target;
+  const path = resolveUserPath(spec.destination);
+  const entry = (kind: GuideCase, reason: string, next: GuideNext = NOTHING): GuideCheckEntry => ({ target: name, path, case: kind, reason, next });
+
+  let registrationCommand: string | undefined;
+  if (installed) {
+    const check = await checkAdoptionTarget(context.paths, name);
+    if (!check.ok && check.code === "disabled") {
+      return entry("refused", check.message, { command: `gentlesmith target enable ${quote(name)}`,
+        writes: `Sets enabled: true in ${target.path}; ${path} is not changed.` });
+    }
+    if (!check.ok && check.code === "unsupported-mode") return entry("refused", check.message);
+    if (!check.ok && check.code === "not-installed") return entry("refused", check.message);
+    if (!check.ok) registrationCommand = check.registrationCommand;
+  } else if (spec.mode !== "managed-block" && spec.mode !== "prepend") {
+    return entry("refused", `Target mode ${spec.mode} is not supported by adopt or Profile v1 deployment; only managed-block and prepend targets are.`);
+  }
+
+  const bytes = await readDestination(path);
+  if (bytes === "not-a-file") return entry("refused", "The destination exists but is not a regular file.");
+  let content: "empty" | "hand-written" | "gentle-ai-only" | "gentlesmith";
+  let adoptedBytes = 0;
+  try {
+    adoptedBytes = planAdoptionSpan(bytes ?? Buffer.alloc(0)).adopted.length;
+    content = "hand-written";
+  } catch (error) {
+    if (!(error instanceof AdoptionRefusal)) throw error;
+    if (error.code === "empty") content = "empty";
+    else if (error.code === "nothing-unmanaged") content = "gentle-ai-only";
+    else if (error.code === "gentlesmith-region-present") content = "gentlesmith";
+    else return entry("refused", error.message);
+  }
+
+  if (content === "gentlesmith") {
+    const status = installed && registrationCommand === undefined ? await context.status(name) : undefined;
+    if (status?.syncState === "in-sync") {
+      return entry("managed-in-sync", "The Gentlesmith region matches the bound Profile v1 manifest.",
+        { command: "gentlesmith status", writes: "nothing" });
+    }
+    if (status?.syncState !== "drifted") {
+      return entry("legacy-gentlesmith", "The file holds Gentlesmith output that no registered Profile v1 binding manages (earlier Gentlesmith output). Taking it over is not yet supported; leave the file as it is.");
+    }
+  }
+
+  const gentleAi = await context.gentleAiRefusal();
+  if (gentleAi) return entry("refused", gentleAi);
+
+  const kind: GuideCase = content === "gentlesmith" ? "managed-drifted" : content;
+  const foreign = bytes ? inspectManagedRegionBytes(bytes).topLevelSpans.length : 0;
+  const reasons: Record<Exclude<typeof kind, "legacy-gentlesmith" | "managed-in-sync" | "refused">, string> = {
+    empty: bytes === undefined ? "The destination file does not exist yet; nothing needs preserving." : "The destination file is empty; nothing needs preserving.",
+    "hand-written": `Hand-written instructions (${adoptedBytes} bytes) with no Gentlesmith region${foreign > 0 ? `, followed by ${foreign} gentle-ai region(s) that stay untouched` : ""}. Adopt wraps those exact bytes in place, so the agent reads the same text.`,
+    "gentle-ai-only": `Only gentle-ai managed regions (${foreign}); a new Gentlesmith profile is added alongside them and they stay untouched.`,
+    "managed-drifted": "The Gentlesmith region differs from the bound Profile v1 manifest. The preview shows the exact change before anything is applied.",
+  };
+  const reason = reasons[kind as keyof typeof reasons];
+
+  if (!installed) {
+    return entry(kind, `${reason} The target is not installed yet.`, { command: `gentlesmith target add ${quote(name)}`,
+      writes: `Creates the target definition ${join(context.paths.installedTargetsDir, `${name}.yaml`)} and its registration record; ${path} is not changed.` });
+  }
+  if (registrationCommand) {
+    return entry(kind, `${reason} The target definition must be registered first.`, { command: registrationCommand,
+      writes: `Saves a registration preview under ${context.paths.runtimeHome}; its displayed --apply step records the registration. ${path} is not changed.` });
+  }
+  const preview = (profile: string): GuideNext => ({
+    command: `gentlesmith v1 preview --profile ${quote(resolveUserPath(profile))} --target ${quote(name)}`,
+    writes: `Saves a v1 preview record under ${context.paths.runtimeHome}; ${path} is not changed until you run the returned v1 apply.`,
+  });
+  if (kind === "hand-written") {
+    return entry(kind, reason, { command: `gentlesmith adopt --target ${quote(name)}`,
+      writes: `Writes a draft profile under ${join(context.paths.runtimeHome, "drafts")} and a v1 preview record; ${path} is not changed until you run the returned v1 apply.` });
+  }
+  if (kind === "managed-drifted" || spec.profile.endsWith(".yaml")) return entry(kind, reason, preview(spec.profile));
+  return entry(kind, `${reason} No Profile v1 manifest is bound yet; create one, then preview it for this target.`, { command: "gentlesmith forge",
+    writes: `Writes a new profile draft under ${join(context.paths.runtimeHome, "forges")}; ${path} is not changed.` });
+}
+
+async function readDestination(path: string): Promise<Buffer | undefined | "not-a-file"> {
+  try {
+    if (!(await lstat(path)).isFile()) return "not-a-file";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  return readFile(path);
+}
+
+/** Mirrors the ownership evidence rule: an installed gentle-ai that is not a verified supported
+ * release, or whose state cannot be read, makes every write to its carriers block. */
+async function gentleAiRefusal(deps: GuideCheckDependencies): Promise<string | undefined> {
+  const version = await deps.observeGentleAi();
+  if (version.status === "absent") return undefined;
+  const supported = deps.supportedGentleAiVersions.join(", ");
+  if (version.status === "present-unverified") {
+    return `gentle-ai${version.version ? ` ${version.version}` : ""} is installed but its version could not be verified (supported: ${supported}); ownership checks block writes until a verified supported release is installed.`;
+  }
+  if (!deps.supportedGentleAiVersions.includes(version.version)) {
+    return `gentle-ai ${version.version} is not a supported version (supported: ${supported}); ownership checks block writes until a supported release is installed.`;
+  }
+  const statePath = join(deps.home, ".gentle-ai", "state.json");
+  let state: string | undefined;
+  try { state = await readFile(statePath, "utf8"); } catch { state = undefined; }
+  if (state === undefined || parseGentleAiState(state) === undefined) {
+    return `gentle-ai ${version.version} state (${statePath}) is missing or unreadable; ownership checks block writes until it is readable.`;
+  }
+  return undefined;
+}
+
+function safeDestination(spec: TargetSpec): string | null {
+  try { return resolveUserPath(spec.destination); } catch { return null; }
+}
