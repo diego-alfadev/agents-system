@@ -87,6 +87,10 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
     }
     if (!check.ok && check.code === "unsupported-mode") return entry("refused", check.message);
     if (!check.ok && check.code === "not-installed") return entry("refused", check.message);
+    if (!check.ok && check.code === "registration-invalid") {
+      return entry("refused", check.message, { command: check.registrationCommand ?? null,
+        writes: `Re-registers the current target definition through a saved preview under ${context.paths.runtimeHome} and its displayed --apply step; if the existing record cannot be read, the command reports why and changes nothing. ${path} is not changed.` });
+    }
     if (!check.ok) registrationCommand = check.registrationCommand;
   } else if (spec.mode !== "managed-block" && spec.mode !== "prepend") {
     return entry("refused", `Target mode ${spec.mode} is not supported by adopt or Profile v1 deployment; only managed-block and prepend targets are.`);

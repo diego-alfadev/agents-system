@@ -221,6 +221,33 @@ describe("gentlesmith guide --check", () => {
       expect(claude!.next.writes).toContain("registration");
     }));
 
+  test("an unreadable registration is refused with its own reason, not reported as unregistered", () =>
+    withFixture(APRIL, {}, async s => {
+      await writeFile(join(s.runtime, ".target-authority", "records", "claude.json"), "{ not json");
+      const [claude] = s.check("claude").targets;
+      expect(claude!.case).toBe("refused");
+      expect(claude!.reason).toContain("Target claude registration is stale or invalid");
+      expect(claude!.reason).toContain("JSON Parse error");
+      expect(claude!.reason).not.toContain("must be registered first");
+      expect(claude!.next.command).toBe(`GENTLESMITH_HOME='${s.runtime}' gentlesmith target adopt 'claude'`);
+      expect(claude!.next.writes).toContain("cannot be read");
+    }));
+
+  test("a registration made stale by a definition edit points at re-registration, which clears it", () =>
+    withFixture(APRIL, {}, async s => {
+      const definition = join(s.runtime, "targets", "claude.yaml");
+      await writeFile(definition, (await readFile(definition, "utf8")).replace("existing-profile", "edited-profile"));
+      const [claude] = s.check("claude").targets;
+      expect(claude!.case).toBe("refused");
+      expect(claude!.reason).toContain("registration is stale or invalid");
+      expect(claude!.next.command).toBe(`GENTLESMITH_HOME='${s.runtime}' gentlesmith target adopt 'claude'`);
+      const preview = s.run(["target", "adopt", "claude"]);
+      expect(preview.exitCode).toBe(0);
+      const hash = /Preview SHA-256: (\w+)/.exec(preview.stdout.toString())![1]!;
+      expect(s.run(["target", "adopt", "claude", "--confirm-preview-hash", hash, "--apply"]).exitCode).toBe(0);
+      expect(s.check("claude").targets[0]!.case).toBe("hand-written");
+    }));
+
   test("without installed targets it checks the supported templates and starts with target add", () =>
     withFixture(APRIL, { install: false }, async s => {
       const report = s.check();
