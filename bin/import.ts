@@ -24,9 +24,25 @@ interface ImportArgs {
   json: boolean;
 }
 
+const DEFAULT_PROFILE_NAME = "imported";
+
+const IMPORT_USAGE = `Usage: gentlesmith import [name] [--source <path>] [--out <draft-dir>] [--target <name>] [--dry-run] [--json]
+  name                default "${DEFAULT_PROFILE_NAME}"
+  --source <path>     instructions file to import (default: the recommended scanned source)
+  --out <draft-dir>   draft directory (default: .gentlesmith-v1-draft-<name>)
+  --target <name>     include detected capabilities and preview guidance for one target
+  --dry-run           preview without writing a draft or audit receipt
+  --json              machine-readable summary
+  --ownership-override <claim-id>@<sha256> --override-reason <reason>
+                      explicit audited exception for generated sources`;
+
 export async function runImport(args = process.argv.slice(3)): Promise<void> {
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(IMPORT_USAGE);
+    return;
+  }
   const parsed = parseImportArgs(args);
-  const profileName = normalizeProfileName(parsed.name ?? "jarvis");
+  const profileName = normalizeProfileName(parsed.name ?? DEFAULT_PROFILE_NAME);
   const explicitSourcePath = parsed.source ? resolveUserPath(parsed.source) : undefined;
   const scan = await scanAgentSetup({ extraPaths: explicitSourcePath ? [explicitSourcePath] : [] });
   const sourcePath = explicitSourcePath ?? recommendedSourcePath(scan);
@@ -216,8 +232,10 @@ function readFlag(args: string[], flag: string): string | undefined {
   return args[index + 1];
 }
 
+const VALUE_FLAGS = new Set(["--name", "--source", "--from-agents", "--out", "--target", "--ownership-override", "--override-reason"]);
+
 function readPositionalName(args: string[]): string | undefined {
-  return args.find((arg) => !arg.startsWith("-"));
+  return args.find((arg, index) => !arg.startsWith("-") && !(index > 0 && VALUE_FLAGS.has(args[index - 1]!)));
 }
 
 function normalizeProfileName(value: string): string {
@@ -233,7 +251,7 @@ function slugify(value: string): string {
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "jarvis";
+    .replace(/^-+|-+$/g, "") || DEFAULT_PROFILE_NAME;
 }
 
 function readOverrideFlag(args: string[], flag: string): string | undefined {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -111,5 +111,33 @@ describe("import next commands", () => {
       expect(output).not.toContain("gentlesmith v1 apply");
       expect(output.split("\n").filter((line) => line.startsWith("  gentlesmith "))).toHaveLength(2);
     } finally { await rm(textState.root, { recursive: true, force: true }); }
+  });
+
+  test("--help and -h print usage and never import or write a draft", async () => {
+    for (const flag of ["--help", "-h"]) {
+      const state = await fixture();
+      try {
+        const result = Bun.spawnSync({
+          cmd: [process.execPath, "run", join(repo, "bin", "distribute.ts"), "import", flag],
+          cwd: state.root, env: state.env, stdout: "pipe", stderr: "pipe",
+        });
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout.toString()).toContain("Usage: gentlesmith import");
+        expect((await readdir(state.root)).sort()).toEqual(["AGENTS.md", "bin", "home"]);
+        expect(existsSync(state.env.GENTLESMITH_HOME!)).toBe(false);
+      } finally { await rm(state.root, { recursive: true, force: true }); }
+    }
+  });
+
+  test("without an explicit name the draft uses a neutral default, not a flag value", async () => {
+    const state = await fixture();
+    try {
+      const result = Bun.spawnSync({
+        cmd: [process.execPath, "run", join(repo, "bin", "distribute.ts"), "import", "--source", state.source, "--out", state.outDir, "--dry-run", "--json"],
+        cwd: state.root, env: state.env, stdout: "pipe", stderr: "pipe",
+      });
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout.toString()).profile).toBe("imported");
+    } finally { await rm(state.root, { recursive: true, force: true }); }
   });
 });

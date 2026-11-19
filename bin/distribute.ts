@@ -738,7 +738,7 @@ Recommended flow:
                                                 preview one ownership-safe migration
   gentlesmith coach rollback --transaction <id> preview restoration from a migration backup
   gentlesmith engine configure                choose the agent/model used by assisted operations
-  gentlesmith import jarvis                   draft a neutral modular profile
+  gentlesmith import [name]                   draft a neutral modular profile
   gentlesmith export --profile <draft>        review/share the profile package
   gentlesmith sync --target <target>          preview a target render
 
