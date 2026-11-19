@@ -42,6 +42,14 @@ describe("profile v1 manifest and artifacts", () => {
     expect(isGeneratedAgentOutput("## Rules\n\nHuman-authored source instructions.")).toBe(false);
   });
 
+  test("prose that mentions a generated-output marker is not generated output", async () => {
+    expect(isGeneratedAgentOutput("gentlesmith may create/update only `agent.gentlesmith-*`.")).toBe(false);
+    expect(isGeneratedAgentOutput("Generated files start with `<!-- fragment: <ref> -->` lines.")).toBe(false);
+    expect(isGeneratedAgentOutput("Never edit inside gentle-ai-overlay:gentlesmith regions by hand.")).toBe(false);
+    expect(isGeneratedAgentOutput(await readFile(join(fixtures, "agents-md", "AGENTS.md"), "utf8"))).toBe(false);
+    expect(isGeneratedAgentOutput("# Title\n\n  <!-- fragment: rules/safety.md (repo) -->\nBody.")).toBe(true);
+  });
+
   test("loads a neutral manifest without rendering target output", async () => {
     const profile = await loadProfileManifest(join(fixtures, "basic", "gentlesmith.profile.yaml"));
 
