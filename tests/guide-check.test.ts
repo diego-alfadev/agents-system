@@ -180,6 +180,39 @@ describe("gentlesmith guide --check", () => {
       expect(claude!.next.command).toBeNull();
     }));
 
+  test("a symlinked destination is refused naming the link and its target, and adopt agrees", () =>
+    withFixture(null, {}, async s => {
+      const real = join(s.home, "dotfiles", "CLAUDE.md");
+      await mkdir(dirname(real), { recursive: true });
+      await writeFile(real, APRIL);
+      await symlink(real, s.destination);
+      const [claude] = s.check("claude").targets;
+      expect(claude!.case).toBe("refused");
+      expect(claude!.reason).toContain("symbolic link");
+      expect(claude!.reason).toContain(real);
+      expect(claude!.reason).toContain("replace the link with the file");
+      expect(claude!.next.command).toBeNull();
+      const adopted = s.run(["adopt", "--target", "claude", "--json"]);
+      expect(adopted.exitCode).not.toBe(0);
+      expect(adopted.stderr.toString()).toContain("final-symlink");
+      expect(await readFile(real, "utf8")).toBe(APRIL);
+    }));
+
+  test("dangling and non-regular symlinked destinations are refused with a precise reason", () =>
+    withFixture(null, {}, async s => {
+      const missing = join(s.home, "dotfiles", "gone.md");
+      await symlink(missing, s.destination);
+      let [claude] = s.check("claude").targets;
+      expect(claude!.case).toBe("refused");
+      expect(claude!.reason).toContain(`symbolic link to ${missing}, which does not exist`);
+      await rm(s.destination);
+      await mkdir(join(s.home, "dotfiles"), { recursive: true });
+      await symlink(join(s.home, "dotfiles"), s.destination);
+      [claude] = s.check("claude").targets;
+      expect(claude!.case).toBe("refused");
+      expect(claude!.reason).toContain("not a regular file");
+    }));
+
   test("an unregistered target points at the registration review first", () =>
     withFixture(APRIL, { install: "unregistered" }, async s => {
       const [claude] = s.check("claude").targets;

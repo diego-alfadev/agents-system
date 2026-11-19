@@ -1,5 +1,5 @@
-import { lstat, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import {
   listInstalledTargets, listTargetTemplates, resolveUserPath,
   type NamedTarget, type RuntimePaths, type TargetSpec,
@@ -93,7 +93,7 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
   }
 
   const bytes = await readDestination(path);
-  if (bytes === "not-a-file") return entry("refused", "The destination exists but is not a regular file.");
+  if (typeof bytes === "string") return entry("refused", bytes);
   let content: "empty" | "hand-written" | "gentle-ai-only" | "gentlesmith";
   let adoptedBytes = 0;
   try {
@@ -152,13 +152,28 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
     writes: `Writes a new profile draft under ${join(context.paths.runtimeHome, "forges")}; ${path} is not changed.` });
 }
 
-async function readDestination(path: string): Promise<Buffer | undefined | "not-a-file"> {
-  try {
-    if (!(await lstat(path)).isFile()) return "not-a-file";
-  } catch (error) {
+/** Returns the bytes, undefined when absent, or a refusal reason. Profile v1 preview and
+ * apply require a regular, unlinked file and never write through a symlink, so a
+ * symlinked destination is refused here too rather than classified by its target. */
+async function readDestination(path: string): Promise<Buffer | undefined | string> {
+  let info;
+  try { info = await lstat(path); }
+  catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+  if (info.isSymbolicLink()) {
+    const link = resolvePath(dirname(path), await readlink(path));
+    let target;
+    try { target = await stat(path); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return `The destination is a symbolic link to ${link}, which does not exist.`;
+      throw error;
+    }
+    if (!target.isFile()) return `The destination is a symbolic link to ${link}, which is not a regular file.`;
+    return `The destination is a symbolic link to ${await realpath(path)}. Gentlesmith writes only regular files and will not write through or replace a link; to manage it, replace the link with the file it points to (or point the target at that file) and check again.`;
+  }
+  if (!info.isFile()) return "The destination exists but is not a regular file.";
   return readFile(path);
 }
 
