@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadProfileManifest } from "../src/domain/profile";
 import { buildResourceGraph } from "../src/domain/resource-graph";
-import { createProfileDraftFromAssessment } from "../src/application/profile-draft";
+import { createProfileDraftFromAssessment, decomposeUnmarkedGentlemanPersona } from "../src/application/profile-draft";
 import { compareProfileManifests } from "../src/application/profile-comparison";
 
 const frontierFixture = join(import.meta.dir, "fixtures", "assessment-synthesis", "jarvis-frontier-v1");
@@ -871,3 +871,21 @@ async function fixtureVariant(root: string, name: string, mutate: (value: any) =
 function reverseObjectKeys(value: Record<string, unknown>): void {
   for (const key of Object.keys(value).reverse()) { const item = value[key]; delete value[key]; value[key] = item; }
 }
+
+describe("unmarked persona decomposition", () => {
+  const persona = "Senior Architect, 15+ years experience, GDE & MVP.";
+
+  test("removes an unmarked persona section and keeps the rest", () => {
+    expect(decomposeUnmarkedGentlemanPersona(`## Rules\n\nKeep.\n\n## Personality\n\n${persona}\n\n## Tail\n\nKeep too.\n`))
+      .toBe("## Rules\n\nKeep.\n\n## Tail\n\nKeep too.\n");
+  });
+
+  test("refuses when the persona section holds only the closing marker of a gentle-ai region", () => {
+    const source = [
+      "## Rules", "", "<!-- gentle-ai:engram-protocol -->", "Memory.", "",
+      "## Personality", "", persona, "<!-- /gentle-ai:engram-protocol -->", "",
+      "## Tail", "", "Keep.", "",
+    ].join("\n");
+    expect(decomposeUnmarkedGentlemanPersona(source)).toBeUndefined();
+  });
+});

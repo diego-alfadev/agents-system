@@ -6,6 +6,7 @@ import { parse as parseYAML, stringify as stringifyYAML } from "yaml";
 import { renderManagedMarkdown } from "../adapters/markdown-managed-block";
 import type { ArtifactDocument, ArtifactType, Privacy } from "../domain/artifact";
 import { buildResourceGraph } from "../domain/resource-graph";
+import { containsGentleAiMarkerLiteral } from "../domain/managed-regions";
 import {
   findMarkdownH2Sections,
   normalizeMarkdownH2Heading,
@@ -533,7 +534,7 @@ function decodeValidUtf8(bytes: Uint8Array, sourcePath: string): string {
   }
 }
 
-function decomposeUnmarkedGentlemanPersona(content: string): string | undefined {
+export function decomposeUnmarkedGentlemanPersona(content: string): string | undefined {
   if (!content.toLowerCase().includes(GENTLEMAN_PERSONA_FINGERPRINT.toLowerCase())) {
     return undefined;
   }
@@ -554,7 +555,7 @@ function decomposeUnmarkedGentlemanPersona(content: string): string | undefined 
       retained.push(section);
       continue;
     }
-    if (section.includes("<!-- gentle-ai:")) return undefined;
+    if (containsGentleAiMarkerLiteral(section)) return undefined;
     removedPersonaSection = true;
   }
 
