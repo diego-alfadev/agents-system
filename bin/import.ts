@@ -27,8 +27,9 @@ interface ImportArgs {
 const DEFAULT_PROFILE_NAME = "imported";
 
 const IMPORT_USAGE = `Usage: gentlesmith import [name] [--source <path>] [--out <draft-dir>] [--target <name>] [--dry-run] [--json]
-  name                default "${DEFAULT_PROFILE_NAME}"
+  name, --name <name> default "${DEFAULT_PROFILE_NAME}"
   --source <path>     instructions file to import (default: the recommended scanned source)
+  --from-agents <path> alias of --source
   --out <draft-dir>   draft directory (default: .gentlesmith-v1-draft-<name>)
   --target <name>     include detected capabilities and preview guidance for one target
   --dry-run           preview without writing a draft or audit receipt
@@ -108,16 +109,33 @@ export async function runImport(args = process.argv.slice(3)): Promise<void> {
   console.log(renderImportResult(result));
 }
 
-function parseImportArgs(args: string[]): ImportArgs {
+const VALUE_FLAGS = ["--name", "--source", "--from-agents", "--out", "--target", "--ownership-override", "--override-reason"] as const;
+type ValueFlag = typeof VALUE_FLAGS[number];
+
+export function parseImportArgs(args: string[]): ImportArgs {
+  const values = new Map<ValueFlag, string>();
+  const positionals: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    const flag = VALUE_FLAGS.find((candidate) => arg === candidate || arg.startsWith(`${candidate}=`));
+    if (!flag) {
+      if (!arg.startsWith("-")) positionals.push(arg);
+      continue;
+    }
+    const value = arg === flag ? args[++index] : arg.slice(flag.length + 1);
+    if (!value || value.startsWith("--")) throw new Error(`${flag} requires a value.`);
+    if (values.has(flag)) throw new Error(`${flag} must be supplied only once.`);
+    values.set(flag, value);
+  }
   return {
-    name: readFlag(args, "--name") ?? readPositionalName(args),
-    source: readFlag(args, "--source") ?? readFlag(args, "--from-agents"),
-    out: readFlag(args, "--out"),
-    target: readFlag(args, "--target"),
+    name: values.get("--name") ?? positionals[0],
+    source: values.get("--source") ?? values.get("--from-agents"),
+    out: values.get("--out"),
+    target: values.get("--target"),
     dryRun: args.includes("--dry-run"),
     force: args.includes("--force"),
-    ownershipOverride: readOverrideFlag(args, "--ownership-override"),
-    overrideReason: readOverrideFlag(args, "--override-reason"),
+    ownershipOverride: values.get("--ownership-override"),
+    overrideReason: values.get("--override-reason"),
     json: args.includes("--json"),
   };
 }
@@ -226,18 +244,6 @@ function quotePosixShellArg(value: string): string {
   return `'${value.replace(/'/g, `'"'"'`)}'`;
 }
 
-function readFlag(args: string[], flag: string): string | undefined {
-  const index = args.indexOf(flag);
-  if (index < 0) return undefined;
-  return args[index + 1];
-}
-
-const VALUE_FLAGS = new Set(["--name", "--source", "--from-agents", "--out", "--target", "--ownership-override", "--override-reason"]);
-
-function readPositionalName(args: string[]): string | undefined {
-  return args.find((arg, index) => !arg.startsWith("-") && !(index > 0 && VALUE_FLAGS.has(args[index - 1]!)));
-}
-
 function normalizeProfileName(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) throw new Error("Profile name must not be empty.");
@@ -252,14 +258,4 @@ function slugify(value: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "") || DEFAULT_PROFILE_NAME;
-}
-
-function readOverrideFlag(args: string[], flag: string): string | undefined {
-  const matches = args.flatMap((arg, index) => arg === flag || arg.startsWith(`${flag}=`) ? [index] : []);
-  if (matches.length === 0) return undefined;
-  if (matches.length > 1) throw new Error(`${flag} must be supplied only once.`);
-  const index = matches[0]!;
-  const value = args[index] === flag ? args[index + 1] : args[index]!.slice(flag.length + 1);
-  if (!value || value.startsWith("--")) throw new Error(`${flag} requires a value.`);
-  return value;
 }
