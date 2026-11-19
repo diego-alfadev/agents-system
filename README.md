@@ -66,6 +66,8 @@ Choose only a `target list` entry that is installed and enabled with mode `manag
 
 ### One-time target adoption
 
+`target adopt` registers an existing **target definition** (the YAML under the runtime home). It does not read or change the agent's instruction file. To take over hand-written instructions already in that file, use `gentlesmith adopt --target <installed-name>` (see `PROFILE_V1.md`), which requires the target to be registered first.
+
 New target definitions created by `init` or `target add` receive resource-scoped creation registration. Existing target YAML is preserved byte-for-byte and is **not** silently registered, even when it is already under the runtime home. For an existing installed target:
 
 ```bash

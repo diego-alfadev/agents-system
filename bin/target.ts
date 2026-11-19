@@ -24,6 +24,8 @@ function usage(): never {
   console.log("  gentlesmith target disable <name>");
   console.log("  gentlesmith target remove <name>");
   console.log("  gentlesmith target adopt <installed-name> [--confirm-preview-hash <sha256> --apply]");
+  console.log("      registers the target definition only; to take over hand-written instructions in the");
+  console.log("      destination file use `gentlesmith adopt --target <installed-name>`");
   console.log("  gentlesmith target adopt-rollback <installed-name> --confirm-preview-hash <sha256> [--apply]");
   process.exit(1);
 }

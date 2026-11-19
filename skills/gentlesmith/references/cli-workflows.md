@@ -29,6 +29,7 @@ Run an uncertain parser probe only with a disposable HOME/runtime and no live ta
 | `GS v1 render --profile <manifest.yaml> --target <agent>` | Render profile instructions; not the final destination merge preview. |
 | `GS v1 preview --profile <manifest.yaml> --target <installed-name> --json` | Save preview bookkeeping, without changing binding or destination. |
 | `GS adopt --target <installed-name> [--out <new-directory>] --json` | For a destination that already holds hand-written instructions: write a verbatim draft (preamble plus one artifact per H2) and save a v1 preview that wraps those exact bytes in place. It does not change binding or destination. |
+| `GS target adopt <installed-name>` | Register an existing target definition for profile-scalar edits only. It does not read or change the destination file; that is `GS adopt`. |
 | `GS guide --profile <manifest.yaml> --target <installed-name>` | TTY-only review/apply/undo; saving the review is a separate opt-in. Not an agent subprocess interface. |
 
 `init` and target setup mutate runtime state and are separate from discovery. Do not silently bootstrap, adopt a target, or default to Codex. Distinguish an agent kind used for import/render from the installed target name used for deployment. Current supported deployment modes are `managed-block` and `prepend`; unsupported OpenCode/per-fragment modes remain inspection/proposal-only, not permission for native-file edits.

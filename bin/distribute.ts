@@ -775,7 +775,8 @@ Advanced:
   gentlesmith v1 recover --target <name> --apply
   gentlesmith v1 undo <name> --transaction <hash> [--expect-undo-sha <hash> --apply] [--json]
   gentlesmith target adopt <name>
-                                preview registration of an existing definition
+                                preview registration of an existing target definition
+                                (does not touch the destination file; see "adopt" above)
     --confirm-preview-hash <sha256> --apply
                                 record only this exact reviewed definition
   gentlesmith target adopt-rollback <name> --confirm-preview-hash <sha256> [--apply]
