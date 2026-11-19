@@ -50,6 +50,21 @@ describe("profile v1 manifest and artifacts", () => {
     expect(isGeneratedAgentOutput("# Title\n\n  <!-- fragment: rules/safety.md (repo) -->\nBody.")).toBe(true);
   });
 
+  test("real markers count as generated output when inline or reformatted", () => {
+    expect(isGeneratedAgentOutput("# Title\nIntro <!-- fragment: rules/safety.md (repo) --> body.")).toBe(true);
+    expect(isGeneratedAgentOutput("<!--fragment:rules/safety.md-->")).toBe(true);
+    expect(isGeneratedAgentOutput("<!--gentle-ai-overlay:gentlesmith-->\nBody\n<!--/gentle-ai-overlay:gentlesmith-->")).toBe(true);
+    expect(isGeneratedAgentOutput("Body <!--   /  gentle-ai-overlay:gentlesmith \t -->")).toBe(true);
+    expect(isGeneratedAgentOutput("Text\t<!--\tgentle-ai-overlay:gentlesmith\t--> trailing")).toBe(true);
+  });
+
+  test("markers quoted as code are documentation, not generated output", () => {
+    expect(isGeneratedAgentOutput("Wrap output in `<!-- gentle-ai-overlay:gentlesmith -->` markers.")).toBe(false);
+    expect(isGeneratedAgentOutput("Example:\n\n```md\n<!-- fragment: rules/safety.md (repo) -->\n```\n")).toBe(false);
+    expect(isGeneratedAgentOutput("~~~\n<!-- gentle-ai-overlay:gentlesmith -->\n~~~")).toBe(false);
+    expect(isGeneratedAgentOutput("```\nunclosed fence\n<!-- fragment: rules/safety.md (repo) -->\n")).toBe(true);
+  });
+
   test("loads a neutral manifest without rendering target output", async () => {
     const profile = await loadProfileManifest(join(fixtures, "basic", "gentlesmith.profile.yaml"));
 
