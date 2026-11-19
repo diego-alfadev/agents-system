@@ -345,6 +345,31 @@ Not yet wired as the default:
 
 ## Preview-linked target lifecycle
 
+### Which case is this target in?
+
+```bash
+gentlesmith guide --check [--target <id>] [--json]   # read-only; no TTY needed
+```
+
+The check reads the installed targets (or, when none are installed, the built-in `claude`, `codex` and `opencode` templates), their destination files, their registrations, the deployment status and the installed gentle-ai version. It writes nothing: no runtime state, no preview bookkeeping, no destination change. JSON output has a stable shape:
+
+```json
+{ "schema": "gentlesmith.guide-check/v1",
+  "targets": [{ "target": "claude", "path": "/home/me/.claude/CLAUDE.md", "case": "hand-written",
+                "reason": "…", "next": { "command": "gentlesmith adopt --target 'claude'", "writes": "…" } }] }
+```
+
+| `case` | Detected when | `next.command` |
+| --- | --- | --- |
+| `empty` | Destination missing or whitespace-only. | `target add`, the registration review, `v1 preview` of a bound `.yaml` manifest, or `forge` when no manifest is bound. |
+| `hand-written` | Unmanaged text with no Gentlesmith region, optionally followed by well-formed gentle-ai regions (the same rule `adopt` uses). | `adopt --target <id>` once the target is installed and registered. |
+| `gentle-ai-only` | Only gentle-ai regions. | Same as `empty`; the gentle-ai regions stay untouched. |
+| `legacy-gentlesmith` | A Gentlesmith region (canonical or legacy `agents-system` markers) that no registered Profile v1 binding manages. | `null`: not yet supported. Leave the file as it is. |
+| `managed-in-sync` / `managed-drifted` | A registered target bound to a Profile v1 manifest, as reported by `gentlesmith status`. | `status` (in sync) or `v1 preview` of the bound manifest (drifted). |
+| `refused` | A precise blocker: an installed gentle-ai that is not a verified supported release (or whose state is unreadable), hand-written text split around foreign regions, malformed markers, a literal gentle-ai marker in prose, a byte-order mark, non-UTF-8 bytes, or a disabled or unsupported-mode target. | `null`, or the one fixing command (for example `target enable`). |
+
+Target preconditions come from the same `checkAdoptionTarget` function that `adopt` uses, so the check and `adopt` cannot disagree. Every `next.command` keeps its own preview and consent steps; `next.writes` says what it will change.
+
 For an **installed, enabled managed-block/prepend target**, use the preview-linked apply path rather than rebinding the target manually:
 
 ```bash

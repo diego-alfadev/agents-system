@@ -22,13 +22,14 @@ Use for requests to configure an agent, reuse or adapt a profile, or investigate
 
 | Request | Route |
 | --- | --- |
+| Deploy or change instructions for a target | Run `GS guide --check --json` first (read-only) and route by each target's `case`; see the reference. |
 | Create or adapt a profile | Inspect a selected starter; create an owned draft only in an authorized output location. |
 | Explain unwanted behavior | Inspect relevant sources, distinguish hypotheses and propose the narrowest change; explanation alone authorizes no writes. |
 | Missing capability, authority or recovery proof | Explain the exact gap; stop that operation without fallback writes. |
 
 ## Execution Steps
 
-1. Load [the command contract](references/cli-workflows.md) for the requested route. Resolve scope and target only when needed; do not make the user learn manifest mechanics.
+1. Load [the command contract](references/cli-workflows.md) for the requested route. Before any target write, run `GS guide --check --json`; tell the user the `case`, `reason` and what `next.writes` will change, and run `next.command` only after consent. Hand-written files go through `adopt`; `legacy-gentlesmith` and `refused` stop with the reported reason. Resolve scope and target only when needed; do not make the user learn manifest mechanics.
 2. Inspect selected profiles and instruction sources. Reuse known resources rather than inventing a catalog entry or searching an entire home directory.
 3. Prepare the authorized draft or change proposal. Keep discovery, draft writes, preview bookkeeping and live deployment distinct.
 4. Present the literal change, affected files, preserved resources, uncertainty and rollback boundary. Use only supported engine-issued bound actions after consent; obtain a fresh preview after drift.

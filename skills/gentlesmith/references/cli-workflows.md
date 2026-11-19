@@ -18,6 +18,23 @@ Check the operations needed by this request before creating a draft or preview. 
 
 Run an uncertain parser probe only with a disposable HOME/runtime and no live targets; keep the actual task's context unchanged. A nonzero exit alone is not capability evidence. If identity or the required rejection is unavailable, stop the unsupported route and explain the compatibility gap. Do not install, update, use `npx`, or silently run repository source.
 
+## Start with the case check
+
+Before any target write, run `GS guide --check --json` (add `--target <id>` for one target). It is read-only, needs no TTY and returns `{ schema: "gentlesmith.guide-check/v1", targets: [{ target, path, case, reason, next: { command, writes } }] }`. For each target the user cares about:
+
+1. Tell the user the `case`, the `reason` and, from `next.writes`, what the next command will change. Do this before running anything.
+2. After explicit consent, run `next.command` exactly as returned, in the same engine/runtime context. `adopt` and `v1 preview` also accept `--json`; append only that flag. Then continue with that command's own preview, consent and apply steps.
+3. Run `GS guide --check --json` again after each step; the case moves forward (for example unregistered → registered → `hand-written` → `managed-in-sync`).
+
+| `case` | Meaning | Route |
+| --- | --- | --- |
+| `empty` | Destination missing or blank. | Fresh path: `target add`, `forge`, or `v1 preview` of the bound manifest, as `next.command` says. |
+| `hand-written` | Your own text, optionally followed by well-formed gentle-ai regions. | `adopt` (never a plain prepend, which would duplicate the text). |
+| `gentle-ai-only` | Only gentle-ai regions. | Fresh path; the gentle-ai regions stay untouched. |
+| `legacy-gentlesmith` | Earlier Gentlesmith output no registered Profile v1 binding manages. | Not yet supported. `next.command` is null; report it and stop. Do not delete or rewrite the region. |
+| `managed-in-sync` / `managed-drifted` | A registered v1 binding manages the region. | In sync: nothing to do. Drifted: preview the bound manifest and show the change. |
+| `refused` | A precise blocker (unsupported gentle-ai version, hand-written text split around foreign regions, malformed markers, disabled or unsupported target). | Report `reason`; run `next.command` only when one is given (for example `target enable`). Never work around it. |
+
 ## Choose the right operation
 
 | Operation | Effect |
@@ -30,6 +47,7 @@ Run an uncertain parser probe only with a disposable HOME/runtime and no live ta
 | `GS v1 preview --profile <manifest.yaml> --target <installed-name> --json` | Save preview bookkeeping, without changing binding or destination. |
 | `GS adopt --target <installed-name> [--out <new-directory>] --json` | For a destination that already holds hand-written instructions: write a verbatim draft (preamble plus one artifact per H2) and save a v1 preview that wraps those exact bytes in place. It does not change binding or destination. |
 | `GS target adopt <installed-name>` | Register an existing target definition for profile-scalar edits only. It does not read or change the destination file; that is `GS adopt`. |
+| `GS guide --check [--target <id>] --json` | Read-only case check for each target; returns the exact next command and what it writes. No TTY needed. |
 | `GS guide --profile <manifest.yaml> --target <installed-name>` | TTY-only review/apply/undo; saving the review is a separate opt-in. Not an agent subprocess interface. |
 
 `init` and target setup mutate runtime state and are separate from discovery. Do not silently bootstrap, adopt a target, or default to Codex. Distinguish an agent kind used for import/render from the installed target name used for deployment. Current supported deployment modes are `managed-block` and `prepend`; unsupported OpenCode/per-fragment modes remain inspection/proposal-only, not permission for native-file edits.
