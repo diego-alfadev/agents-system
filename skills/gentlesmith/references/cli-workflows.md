@@ -8,15 +8,9 @@ Inspect `type -a gentlesmith`, `GS --version --json` and `GS --help`. Retain the
 
 Identity JSON reports `name`, `version`, `packageRoot`, `entrypoint`, `entrypointSha256`, and `sourceRevision`. The entrypoint hash does not attest the whole package or dependencies. Keep an unknown revision unknown. Two installations can report the same version but expose different operations.
 
-Check the operations needed by this request before creating a draft or preview. Root help is evidence, not a formal capability manifest. For an unadvertised operation, these no-argument probes reject before bootstrap in the supported engine:
+Check the operations needed by this request in `GS --help` before creating a draft or preview; it lists each v1 subcommand with its arguments. Root help is evidence, not a formal capability manifest. If a needed operation is missing, stop that route and explain the compatibility gap. Do not install, update, use `npx`, or silently run repository source.
 
-| Probe | Recognized rejection |
-| --- | --- |
-| `GS v1 preview` | `Usage: gentlesmith v1 preview ...` |
-| `GS v1 apply` | `Profile v1 apply requires explicit --apply and does not accept --force.` |
-| `GS v1 undo` | `Usage: gentlesmith v1 undo ...` |
-
-Run an uncertain parser probe only with a disposable HOME/runtime and no live targets; keep the actual task's context unchanged. A nonzero exit alone is not capability evidence. If identity or the required rejection is unavailable, stop the unsupported route and explain the compatibility gap. Do not install, update, use `npx`, or silently run repository source.
+Run only commands Gentlesmith printed — `next.command`, `nextAction`/`nextActionJson`, `editThenPreview.commandJson`, `undoPreviewAction` — with their exact arguments and hashes. Never run bare `v1 preview`, `v1 apply` or `v1 undo` to discover usage: they only print a usage error, and v1 subcommands do not accept `--help`.
 
 ## Start with the case check
 
@@ -60,7 +54,16 @@ For a new profile, use the current agent to prepare a small owned instruction so
 
 ### Adopt an existing hand-written file
 
-Prefer `adopt` over a plain v1 preview when the installed target's destination already holds hand-written instructions; a plain prepend would duplicate them. Its JSON returns `draft`, `adoption` (selected and adopted byte digests), `changes`, `conflicts`, `previewHash`, `previewPath`, `nextAction` and `nextActionJson`. Re-running `adopt` over unchanged bytes is safe: it reuses the untouched draft (`draft.reused: true`) and previews again; an edited draft is refused and left as it is. Continue with the same bound apply and undo flow as any v1 preview. A refusal (split hand-written text around foreign regions, an existing Gentlesmith region, an empty file, malformed markers, a literal gentle-ai marker in the text, or blocked ownership) writes nothing. Report it; do not edit the file to work around it.
+Prefer `adopt` over a plain v1 preview when the installed target's destination already holds hand-written instructions; a plain prepend would duplicate them. Its JSON returns `draft`, `adoption` (selected and adopted byte digests), `changes`, `conflicts`, `previewHash`, `previewPath`, `nextAction`, `nextActionJson` and `editThenPreview`. Re-running `adopt` over unchanged bytes is safe: it reuses the untouched draft (`draft.reused: true`) and previews again; an edited draft is refused and left as it is. Continue with the same bound apply and undo flow as any v1 preview. A refusal (split hand-written text around foreign regions, an existing Gentlesmith region, an empty file, malformed markers, a literal gentle-ai marker in the text, or blocked ownership) writes nothing. Report it; do not edit the file to work around it.
+
+`adopt` only wraps the current bytes. If the user only wants the file under management, show the wrap preview and, on consent, run its `nextActionJson`. If the user wants to add or change a rule:
+
+1. `GS guide --check --json` → `hand-written`; run `target add` first if `next.command` says so.
+2. Run `adopt --target <id> --json` (read-only preview). Show the user `editThenPreview.sections` (heading and path) and say the wrap comes first.
+3. On consent, run `nextActionJson`: it adds only marker lines. A draft edited before this step is refused by its preview.
+4. With consent, edit the relevant section file under `draft.directory`. It is Gentlesmith's own draft, not the agent config; never edit the destination file.
+5. Run `editThenPreview.commandJson`, show the literal diff (`payload.intent.finalContent` against the current destination), and on consent run that preview's `nextActionJson`.
+6. Tell the user the `undoPreviewAction` the apply returned.
 
 ### Investigate unwanted behavior
 

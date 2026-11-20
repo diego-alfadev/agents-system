@@ -51,7 +51,16 @@ describe("portable Gentlesmith agent-entry asset", () => {
     for (const path of assets) expect((await readFile(join(repo, path))).length).toBeGreaterThan(0);
   });
 
-  test.each(["preview", "apply", "undo"])("reference capability probe v1 %s rejects missing arguments without bootstrap", async operation => {
+  test("routes agents through printed commands, never bare v1 probes, and covers changing adopted content", async () => {
+    const [entry, reference] = await Promise.all(assets.map(path => readFile(join(repo, path), "utf8")));
+    for (const text of [entry, reference]) {
+      expect(text).not.toMatch(/`GS v1 (preview|apply|undo)`/);
+      expect(text).toContain("editThenPreview");
+    }
+    for (const text of [entry, reference]) expect(text.toLowerCase()).toContain("never run bare `v1 preview`, `v1 apply` or `v1 undo`");
+  });
+
+  test.each(["preview", "apply", "undo"])("a mistaken bare v1 %s rejects missing arguments without bootstrap", async operation => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "gentlesmith-skill-probe-")));
     const home = join(root, "home"), runtime = join(root, "absent-runtime");
     await mkdir(home);
