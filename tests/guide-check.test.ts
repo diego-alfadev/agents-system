@@ -213,6 +213,37 @@ describe("gentlesmith guide --check", () => {
       expect(claude!.reason).toContain("not a regular file");
     }));
 
+  test("a symlink loop is refused for that target with its errno while other targets are still reported", () =>
+    withFixture(null, {}, async s => {
+      await symlink(s.destination, s.destination);
+      const codexDestination = join(s.home, ".codex", "AGENTS.md");
+      await createTargetDefinition(s.runtime, "codex", Buffer.from([
+        "agent: codex", "profile: existing-profile", `destination: ${JSON.stringify(codexDestination)}`,
+        "mode: prepend", "enabled: true", "",
+      ].join("\n")));
+      const report = s.check();
+      const claude = report.targets.find(target => target.target === "claude")!;
+      expect(claude.case).toBe("refused");
+      expect(claude.path).toBe(s.destination);
+      expect(claude.reason).toContain(`The destination ${s.destination} cannot be inspected (ELOOP)`);
+      expect(claude.reason).toContain("symbolic link loop");
+      expect(claude.next.command).toBeNull();
+      expect(report.targets.find(target => target.target === "codex")!.case).toBe("empty");
+    }));
+
+  test.skipIf(process.getuid?.() === 0)("an unreadable parent directory is refused with EACCES and a precise reason", () =>
+    withFixture(APRIL, {}, async s => {
+      const parent = dirname(s.destination);
+      await chmod(parent, 0o000);
+      try {
+        const [claude] = s.check("claude").targets;
+        expect(claude!.case).toBe("refused");
+        expect(claude!.reason).toContain(`The destination ${s.destination} cannot be inspected (EACCES)`);
+        expect(claude!.reason).toContain("permission");
+        expect(claude!.next.command).toBeNull();
+      } finally { await chmod(parent, 0o755); }
+    }));
+
   test("an unregistered target points at the registration review first", () =>
     withFixture(APRIL, { install: "unregistered" }, async s => {
       const [claude] = s.check("claude").targets;

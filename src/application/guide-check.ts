@@ -158,27 +158,41 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
 
 /** Returns the bytes, undefined when absent, or a refusal reason. Profile v1 preview and
  * apply require a regular, unlinked file and never write through a symlink, so a
- * symlinked destination is refused here too rather than classified by its target. */
+ * symlinked destination is refused here too rather than classified by its target.
+ * Any other failure to inspect the destination is a refusal for this target only. */
 async function readDestination(path: string): Promise<Buffer | undefined | string> {
-  let info;
-  try { info = await lstat(path); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-  if (info.isSymbolicLink()) {
-    const link = resolvePath(dirname(path), await readlink(path));
-    let target;
-    try { target = await stat(path); }
+  try {
+    let info;
+    try { info = await lstat(path); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return `The destination is a symbolic link to ${link}, which does not exist.`;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
     }
-    if (!target.isFile()) return `The destination is a symbolic link to ${link}, which is not a regular file.`;
-    return `The destination is a symbolic link to ${await realpath(path)}. Gentlesmith writes only regular files and will not write through or replace a link; to manage it, replace the link with the file it points to (or point the target at that file) and check again.`;
+    if (info.isSymbolicLink()) {
+      const link = resolvePath(dirname(path), await readlink(path));
+      let target;
+      try { target = await stat(path); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return `The destination is a symbolic link to ${link}, which does not exist.`;
+        throw error;
+      }
+      if (!target.isFile()) return `The destination is a symbolic link to ${link}, which is not a regular file.`;
+      return `The destination is a symbolic link to ${await realpath(path)}. Gentlesmith writes only regular files and will not write through or replace a link; to manage it, replace the link with the file it points to (or point the target at that file) and check again.`;
+    }
+    if (!info.isFile()) return "The destination exists but is not a regular file.";
+    return await readFile(path);
+  } catch (error) {
+    return inspectionRefusal(path, error);
   }
-  if (!info.isFile()) return "The destination exists but is not a regular file.";
-  return readFile(path);
+}
+
+function inspectionRefusal(path: string, error: unknown): string {
+  const code = (error as NodeJS.ErrnoException).code;
+  const head = `The destination ${path} cannot be inspected (${code ?? "unknown error"})`;
+  if (code === "ELOOP") return `${head}: it is a symbolic link loop that never reaches a file. Replace the link with a regular file and check again.`;
+  if (code === "EACCES" || code === "EPERM") return `${head}: permission denied on the file or one of its parent directories. Restore read access and check again.`;
+  if (code === "ENOTDIR") return `${head}: a parent component of the path is not a directory. Fix the path or the target destination and check again.`;
+  return `${head}: ${error instanceof Error ? error.message : String(error)}`;
 }
 
 /** Mirrors the ownership evidence rule: an installed gentle-ai that is not a verified supported
