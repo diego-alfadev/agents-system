@@ -60,7 +60,7 @@ For a new profile, use the current agent to prepare a small owned instruction so
 
 ### Adopt an existing hand-written file
 
-Prefer `adopt` over a plain v1 preview when the installed target's destination already holds hand-written instructions; a plain prepend would duplicate them. Its JSON returns `draft`, `adoption` (selected and adopted byte digests), `changes`, `conflicts`, `previewHash`, `previewPath`, `nextAction` and `nextActionJson`. Continue with the same bound apply and undo flow as any v1 preview. A refusal (split hand-written text around foreign regions, an existing Gentlesmith region, an empty file, malformed markers, a literal gentle-ai marker in the text, or blocked ownership) writes nothing. Report it; do not edit the file to work around it.
+Prefer `adopt` over a plain v1 preview when the installed target's destination already holds hand-written instructions; a plain prepend would duplicate them. Its JSON returns `draft`, `adoption` (selected and adopted byte digests), `changes`, `conflicts`, `previewHash`, `previewPath`, `nextAction` and `nextActionJson`. Re-running `adopt` over unchanged bytes is safe: it reuses the untouched draft (`draft.reused: true`) and previews again; an edited draft is refused and left as it is. Continue with the same bound apply and undo flow as any v1 preview. A refusal (split hand-written text around foreign regions, an existing Gentlesmith region, an empty file, malformed markers, a literal gentle-ai marker in the text, or blocked ownership) writes nothing. Report it; do not edit the file to work around it.
 
 ### Investigate unwanted behavior
 

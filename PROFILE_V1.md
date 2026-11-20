@@ -433,7 +433,7 @@ Only one contiguous unmanaged span can be adopted: either the whole file, or tex
 - the adopted text contains a literal `<!-- gentle-ai:` or `<!-- /gentle-ai:` string, which gentle-ai may delete on its next sync;
 - the ownership preflight blocks. In that case its own draft is removed.
 
-Once the region exists, previewing the adopted profile again plans no change. If the hand-written bytes change before apply, the preview and apply refuse and ask you to run `adopt` again; the changed bytes get a new default draft directory, and earlier drafts are left untouched. Running `adopt` again over unchanged bytes refuses because that draft already exists; preview it, or pass a new `--out`.
+Once the region exists, previewing the adopted profile again plans no change. If the hand-written bytes change before apply, the preview and apply refuse and ask you to run `adopt` again; the changed bytes get a new default draft directory, and earlier drafts are left untouched. Running `adopt` again over unchanged bytes reuses that draft and previews it again (`draft.reused: true`), but only when the directory still holds exactly the files adopt would write for the same target and bytes; a draft you edited, or any other existing directory, is refused and left untouched, so pass a new `--out`. A reused draft is kept when the preview blocks.
 
 ### Recovery before transaction publication
 

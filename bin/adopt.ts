@@ -38,7 +38,7 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
   // The digest suffix lets a re-adopt after the hand-written bytes changed write a fresh
   // draft without touching one an earlier transaction may reference.
   const outDir = resolveUserPath(options.out ?? join(paths.runtimeHome, "drafts", `adopted-${name}-${span.adoptedSha256.slice(0, 12)}`));
-  const manifest = await writeAdoptionDraft(outDir, draft);
+  const { manifestPath: manifest, reused } = await writeAdoptionDraft(outDir, draft);
 
   let report: PreviewReport;
   try {
@@ -48,15 +48,18 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
       throw new Error(report.conflicts.join("; ") || "the preview did not plan an in-place adoption");
     }
   } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    // A reused draft predates this run and an earlier preview may reference it.
+    if (reused) throw new Error(`Adoption preview blocked; the existing draft was kept and nothing was written. ${detail}`);
     // The draft directory was created by this run and nothing else references it yet.
     await rm(outDir, { recursive: true, force: true });
-    throw new Error(`Adoption preview blocked; the draft was removed and nothing was written. ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Adoption preview blocked; the draft was removed and nothing was written. ${detail}`);
   }
 
   const result = {
     mode: "read-only",
     target: { name, agent: installed.spec.agent, mode: installed.spec.mode, destination },
-    draft: { directory: outDir, manifest,
+    draft: { directory: outDir, manifest, reused,
       artifacts: draft.artifacts.map(({ ref, heading, start, end }) => ({ ref, ...(heading === undefined ? {} : { heading }), bytes: end - start })) },
     adoption: { adoptedBytes: span.adopted.length, selectedBytes: span.deleteEnd, adoptedSha256: span.adoptedSha256,
       selectedSha256: span.selectedSha256, preservedBytes: span.remainder.length },
@@ -72,7 +75,7 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
     return;
   }
   console.log(`Adoption preview: ${name} → ${destination}`);
-  console.log(`Draft: ${manifest} (${draft.artifacts.length} artifact(s))`);
+  console.log(`Draft: ${manifest} (${draft.artifacts.length} artifact(s))${reused ? "; reused the unchanged draft from an earlier adopt" : ""}`);
   console.log(`Adopted bytes: ${span.adopted.length}; foreign bytes preserved: ${span.remainder.length}`);
   console.log("Apply wraps these exact bytes in Gentlesmith marker lines; a newline is added only where the original lacks the line break a marker needs.");
   console.log(`Preview hash: ${report.previewHash}`);

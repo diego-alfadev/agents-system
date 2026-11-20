@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { stringify as stringifyYAML } from "yaml";
 import {
@@ -203,14 +203,17 @@ export function buildAdoptionDraft(input: { adopted: Buffer; profileName: string
   return { manifest, files, artifacts };
 }
 
-export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): Promise<string> {
+export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): Promise<{ manifestPath: string; reused: boolean }> {
   await mkdir(dirname(outDir), { recursive: true });
+  const manifestPath = join(outDir, DRAFT_MANIFEST);
   try { await mkdir(outDir, { mode: 0o700 }); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`Draft directory already exists: ${outDir}; choose another --out.`);
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    // The manifest pins the target and the adopted bytes' SHA-256, so an exact match means an
+    // earlier adopt of the same bytes for the same target wrote it and nobody has edited it since.
+    if (await holdsExactly(outDir, draft)) return { manifestPath, reused: true };
+    throw new Error(`Draft directory already exists: ${outDir}; choose another --out.`);
   }
-  const manifestPath = join(outDir, "gentlesmith.profile.yaml");
   try {
     await mkdir(join(outDir, "sections"));
     for (const file of draft.files) await writeFile(join(outDir, file.ref), file.bytes, { flag: "wx", mode: 0o600 });
@@ -220,7 +223,30 @@ export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): 
     await rm(outDir, { recursive: true, force: true });
     throw error;
   }
-  return manifestPath;
+  return { manifestPath, reused: false };
+}
+
+const DRAFT_MANIFEST = "gentlesmith.profile.yaml";
+
+async function holdsExactly(outDir: string, draft: AdoptionDraft): Promise<boolean> {
+  const expected = new Map<string, Buffer | "dir">([[DRAFT_MANIFEST, Buffer.from(draft.manifest)], ["sections", "dir"]]);
+  for (const file of draft.files) expected.set(file.ref, file.bytes);
+  const seen = new Set<string>();
+  const walk = async (relative: string): Promise<boolean> => {
+    for (const name of await readdir(join(outDir, relative))) {
+      const ref = relative ? `${relative}/${name}` : name;
+      const want = expected.get(ref);
+      const info = await lstat(join(outDir, ref));
+      if (want === undefined) return false;
+      seen.add(ref);
+      if (want === "dir") {
+        if (!info.isDirectory() || !await walk(ref)) return false;
+      } else if (!info.isFile() || !(await readFile(join(outDir, ref))).equals(want)) return false;
+    }
+    return true;
+  };
+  try { return await walk("") && seen.size === expected.size; }
+  catch { return false; }
 }
 
 function slugify(value: string): string {
