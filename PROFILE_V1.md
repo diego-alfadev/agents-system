@@ -435,6 +435,21 @@ Only one contiguous unmanaged span can be adopted: either the whole file, or tex
 
 Once the region exists, previewing the adopted profile again plans no change. If the hand-written bytes change before apply, the preview and apply refuse and ask you to run `adopt` again; the changed bytes get a new default draft directory, and earlier drafts are left untouched. Running `adopt` again over unchanged bytes reuses that draft and previews it again (`draft.reused: true`), but only when the directory still holds exactly the files adopt would write for the same target and bytes; a draft you edited, or any other existing directory, is refused and left untouched, so pass a new `--out`. A reused draft is kept when the preview blocks.
 
+#### Change content after adopting
+
+`adopt` only wraps the current bytes. To add or change instructions, apply the wrap first, then edit the draft (Gentlesmith's own copy, not the agent file) and run an ordinary preview. A draft edited before the wrap is applied no longer matches the destination, and its preview is refused. The adopt result names the route in `editThenPreview`; the human output prints the same list and command after the apply action:
+
+```json
+"editThenPreview": {
+  "afterApplying": "nextAction",
+  "sections": [{ "ref": "sections/02-safety.md", "heading": "Safety", "path": "<draft>/sections/02-safety.md" }],
+  "command": "gentlesmith v1 preview --profile '<draft>/gentlesmith.profile.yaml' --target 'claude'",
+  "commandJson": "gentlesmith v1 preview --profile '<draft>/gentlesmith.profile.yaml' --target 'claude' --json"
+}
+```
+
+`sections` follows `draft.artifacts`; the preamble entry has no `heading`. After the wrap apply, edit one section file, run `commandJson`, review its diff, and on consent run the `nextActionJson` that preview returns. Each apply is its own transaction; undo the content edit with the `undoPreviewAction` its apply returned.
+
 ### Recovery before transaction publication
 
 Apply stages private backups and a sealed journal before publishing the transaction.

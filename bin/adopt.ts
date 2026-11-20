@@ -3,7 +3,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveRuntimePaths, resolveUserPath } from "./runtime";
-import { buildAdoptionDraft, checkAdoptionTarget, planAdoptionSpan, writeAdoptionDraft } from "../src/application/adopt-existing";
+import { adoptionEditHint, buildAdoptionDraft, checkAdoptionTarget, planAdoptionSpan, writeAdoptionDraft } from "../src/application/adopt-existing";
 
 const USAGE = "Usage: gentlesmith adopt --target <installed-target> [--out <draft-dir>] [--json]";
 
@@ -69,6 +69,7 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
     previewPath: report.previewPath,
     nextAction: report.nextAction,
     nextActionJson: `${report.nextAction} --json`,
+    editThenPreview: adoptionEditHint({ directory: outDir, manifest, targetName: name, artifacts: draft.artifacts }),
   };
   if (options.json) {
     console.log(JSON.stringify(result, null, 2));
@@ -81,6 +82,12 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
   console.log(`Preview hash: ${report.previewHash}`);
   console.log("Review this result, then run:");
   console.log(report.nextAction);
+  console.log("To change the content instead of only wrapping it, run the command above first, then edit one of these draft section files:");
+  for (const section of result.editThenPreview.sections) {
+    console.log(`  ${section.path} (${section.heading === undefined ? "text before the first H2" : `## ${section.heading}`})`);
+  }
+  console.log("Then preview the edit and apply only the command that preview prints:");
+  console.log(result.editThenPreview.command);
 }
 
 function parseArgs(args: string[]): { target: string; out?: string; json: boolean } {

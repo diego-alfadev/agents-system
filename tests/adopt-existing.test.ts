@@ -332,6 +332,48 @@ describe("gentlesmith adopt", () => {
     } finally { await rm(s.root, { recursive: true, force: true }); }
   });
 
+  test("prints how to change content: apply the wrap, edit a draft section file, then run the exact preview", async () => {
+    const original = `${HAND_WRITTEN}\n`;
+    const s = await cli(original);
+    try {
+      const adopted = ok(s.run(["adopt", "--target", "claude", "--json"]));
+      const quoted = (value: string) => `'${value}'`;
+      const command = `gentlesmith v1 preview --profile ${quoted(adopted.draft.manifest)} --target 'claude'`;
+      expect(adopted.editThenPreview).toEqual({
+        afterApplying: "nextAction",
+        sections: adopted.draft.artifacts.map((artifact: { ref: string; heading?: string }) => ({
+          ref: artifact.ref, ...(artifact.heading === undefined ? {} : { heading: artifact.heading }),
+          path: join(adopted.draft.directory, artifact.ref) })),
+        command,
+        commandJson: `${command} --json`,
+      });
+      expect(adopted.editThenPreview.sections.map((section: { path: string }) => existsSync(section.path))).toEqual([true, true, true, true]);
+
+      ok(s.command(adopted.nextActionJson));
+      const safety = adopted.editThenPreview.sections.find((section: { heading?: string }) => section.heading === "Safety").path;
+      await writeFile(safety, `${await readFile(safety, "utf8")}- Run tests before committing.\n`);
+      const preview = ok(s.command(adopted.editThenPreview.commandJson));
+      expect(preview.conflicts).toEqual([]);
+      expect(preview.changes.map((change: { action: string }) => change.action)).toEqual(["replace-block"]);
+      expect(ok(s.command(preview.nextActionJson)).status).toBe("applied");
+      expect(await readFile(s.destination, "utf8")).toContain("- Run tests before committing.\n");
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
+  test("human output lists the draft sections and the exact preview command after the apply action", async () => {
+    const s = await cli(`${HAND_WRITTEN}\n`);
+    try {
+      const result = s.run(["adopt", "--target", "claude"]);
+      expect([result.exitCode, result.stderr.toString()]).toEqual([0, ""]);
+      const out = result.stdout.toString();
+      const dir = join(s.runtime, "drafts", `adopted-claude-${sha256(`${HAND_WRITTEN}\n`).slice(0, 12)}`);
+      expect(out).toContain(`  ${join(dir, "sections/01-preamble.md")} (text before the first H2)\n`);
+      expect(out).toContain(`  ${join(dir, "sections/03-safety.md")} (## Safety)\n`);
+      expect(out).toContain(`gentlesmith v1 preview --profile '${join(dir, "gentlesmith.profile.yaml")}' --target 'claude'\n`);
+      expect(out.indexOf("To change the content")).toBeGreaterThan(out.indexOf("gentlesmith v1 apply"));
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
   test("refuses a missing target with the exact registration command", async () => {
     const s = await cli(`${HAND_WRITTEN}\n`, { install: false });
     try {

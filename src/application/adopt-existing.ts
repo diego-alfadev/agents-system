@@ -203,6 +203,28 @@ export function buildAdoptionDraft(input: { adopted: Buffer; profileName: string
   return { manifest, files, artifacts };
 }
 
+export interface AdoptionEditHint {
+  afterApplying: "nextAction";
+  sections: Array<{ ref: string; heading?: string; path: string }>;
+  command: string;
+  commandJson: string;
+}
+
+/** The route to change adopted content. A draft edited before the wrap is applied no longer
+ * matches the destination bytes and its preview is refused, so this follows the wrap apply. */
+export function adoptionEditHint(input: { directory: string; manifest: string; targetName: string;
+  artifacts: readonly AdoptionDraftArtifact[] }): AdoptionEditHint {
+  const command = `gentlesmith v1 preview --profile ${quote(input.manifest)} --target ${quote(input.targetName)}`;
+  return {
+    afterApplying: "nextAction",
+    sections: input.artifacts.map(({ ref, heading }) => ({ ref, ...(heading === undefined ? {} : { heading }), path: join(input.directory, ref) })),
+    command,
+    commandJson: `${command} --json`,
+  };
+}
+
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
 export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): Promise<{ manifestPath: string; reused: boolean }> {
   await mkdir(dirname(outDir), { recursive: true });
   const manifestPath = join(outDir, DRAFT_MANIFEST);
