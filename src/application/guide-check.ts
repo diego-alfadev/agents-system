@@ -208,13 +208,24 @@ async function gentleAiRefusal(deps: GuideCheckDependencies): Promise<string | u
     return `gentle-ai ${version.version} is not a supported version (supported: ${supported}); ownership checks block writes until a supported release is installed.`;
   }
   const statePath = join(deps.home, ".gentle-ai", "state.json");
-  let state: string | undefined;
-  try { state = await readFile(statePath, "utf8"); } catch { state = undefined; }
-  if (state === undefined || parseGentleAiState(state) === undefined) {
-    return `gentle-ai ${version.version} state (${statePath}) is missing or unreadable; ownership checks block writes until it is readable.`;
+  const subject = `gentle-ai ${version.version} state (${statePath})`;
+  let state: string;
+  try { state = await readFile(statePath, "utf8"); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return `${subject} is missing. ${STATE_CONSEQUENCE} ${STATE_REMEDY}`;
+    return `${subject} cannot be read (${code ?? "unknown error"}); restore read access to it. ${STATE_CONSEQUENCE}`;
+  }
+  if (parseGentleAiState(state) === undefined) {
+    return `${subject} is corrupt: it is not valid JSON or lacks the installed agent list and a known persona. ${STATE_CONSEQUENCE} ${STATE_REMEDY}`;
   }
   return undefined;
 }
+
+// gentle-ai records installed_agents and persona only on a real install or sync; its
+// --dry-run modes leave them unset. Neither is run from here: both rewrite agent files.
+const STATE_CONSEQUENCE = "Without it Gentlesmith cannot tell which agent files and regions gentle-ai owns, so every write to a file gentle-ai may manage is refused.";
+const STATE_REMEDY = "Run gentle-ai sync (preview it first with gentle-ai sync --dry-run) to rewrite the state for your installed agents; if the state still lacks them, rerun gentle-ai install for those agents. Then check again.";
 
 function safeDestination(spec: TargetSpec): string | null {
   try { return resolveUserPath(spec.destination); } catch { return null; }

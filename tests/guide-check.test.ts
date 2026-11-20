@@ -3,6 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { resolveRuntimePaths } from "../bin/runtime";
+import { checkGuideTargets } from "../src/application/guide-check";
 import { createTargetDefinition } from "../src/application/target-registration";
 
 const repo = join(import.meta.dir, "..");
@@ -243,6 +245,58 @@ describe("gentlesmith guide --check", () => {
         expect(claude!.next.command).toBeNull();
       } finally { await chmod(parent, 0o755); }
     }));
+
+  describe("a supported gentle-ai whose state cannot be used", () => {
+    const checkWithState = async (s: Awaited<ReturnType<typeof fixture>>) => {
+      const previous = process.env.GENTLESMITH_HOME;
+      process.env.GENTLESMITH_HOME = s.runtime;
+      let paths;
+      try { paths = resolveRuntimePaths(); }
+      finally { if (previous === undefined) delete process.env.GENTLESMITH_HOME; else process.env.GENTLESMITH_HOME = previous; }
+      const report = await checkGuideTargets(paths, { target: "claude" }, {
+        home: s.home,
+        observeGentleAi: async () => ({ status: "verified" as const, version: "4.2.0", sources: [] }),
+        supportedGentleAiVersions: ["4.2.0"],
+      });
+      return report.targets[0]!;
+    };
+    const statePath = (s: { home: string }) => join(s.home, ".gentle-ai", "state.json");
+
+    test("a missing state names the gentle-ai command that rewrites it and why writes are refused", () =>
+      withFixture(APRIL, {}, async s => {
+        const claude = await checkWithState(s);
+        expect(claude.case).toBe("refused");
+        expect(claude.reason).toContain(`gentle-ai 4.2.0 state (${statePath(s)}) is missing`);
+        expect(claude.reason).toContain("gentle-ai sync");
+        expect(claude.reason).toContain("gentle-ai install");
+        expect(claude.reason).toContain("which agent files and regions gentle-ai owns");
+        expect(claude.next.command).toBeNull();
+      }));
+
+    test("a corrupt state is reported as corrupt, not missing", () =>
+      withFixture(APRIL, {}, async s => {
+        await mkdir(dirname(statePath(s)), { recursive: true });
+        await writeFile(statePath(s), JSON.stringify({ installed_agents: null }));
+        const claude = await checkWithState(s);
+        expect(claude.case).toBe("refused");
+        expect(claude.reason).toContain("is corrupt");
+        expect(claude.reason).not.toContain("is missing");
+        expect(claude.reason).toContain("gentle-ai sync");
+        expect(claude.next.command).toBeNull();
+      }));
+
+    test.skipIf(process.getuid?.() === 0)("an unreadable state names its errno", () =>
+      withFixture(APRIL, {}, async s => {
+        await mkdir(dirname(statePath(s)), { recursive: true });
+        await writeFile(statePath(s), JSON.stringify({ installed_agents: ["claude-code"], persona: "custom" }));
+        await chmod(statePath(s), 0o000);
+        const claude = await checkWithState(s);
+        expect(claude.case).toBe("refused");
+        expect(claude.reason).toContain("cannot be read (EACCES)");
+        expect(claude.reason).not.toContain("is missing");
+        expect(claude.next.command).toBeNull();
+      }));
+  });
 
   test("an unregistered target points at the registration review first", () =>
     withFixture(APRIL, { install: "unregistered" }, async s => {
