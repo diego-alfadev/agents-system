@@ -75,6 +75,16 @@ test("undo B then undo A restores the original target and destination bytes", as
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
+test("human undo preview warns which later transactions were undone in between", async () => {
+  const s = await fixture();
+  try {
+    s.undo(s.b);
+    const human = s.run(["v1", "undo", "codex", "--transaction", s.a]);
+    expect([human.exitCode, human.stderr.toString()]).toEqual([0, ""]);
+    expect(human.stdout.toString()).toContain(`Warning: later transaction ${s.b} was undone`);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
 test("undo A while B is still applied refuses and names B", async () => {
   const s = await fixture();
   try {

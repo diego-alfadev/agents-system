@@ -392,7 +392,14 @@ gentlesmith v1 undo codex --transaction <original-preview-hash> --json
 gentlesmith v1 undo codex --transaction <original-preview-hash> --apply --expect-undo-sha <undo-hash-from-preview> --json
 ```
 
-The distinct persisted undo preview binds that transaction, verified backups, current identities/registration and fresh manager evidence. This beta supports the existing managed-block/prepend adapters at recognized global or current-workspace instruction paths. Undo restores exact prior destination bytes/mode (or removes only the verified transaction-created destination when originally absent), exact prior target YAML bytes and registration for the proved restored inode. It does not grant general rewrite or external deletion permission. Sources, canonical parents, bytes, inodes, registration and manager evidence are rechecked under the shared lock and at the destination write boundary.
+The distinct persisted undo preview binds that transaction, verified backups, current identities/registration and fresh manager evidence. This beta supports the existing managed-block/prepend adapters at recognized global or current-workspace instruction paths. Undo restores exact prior destination bytes/mode (or removes only the verified transaction-created destination when originally absent), exact prior target YAML bytes and registration for the proved restored inode. It does not grant general rewrite or external deletion permission. Canonical parents, bytes, inodes, registration and manager evidence are rechecked under the shared lock and at the destination write boundary.
+
+Undo of a transaction is allowed only when both hold:
+
+- **Content:** the target YAML and destination hold exactly the bytes and mode that transaction left. Inode and timestamps are not compared, because every Gentlesmith write replaces the file. Profile sources are not compared: undo restores from sealed backups and never reads them.
+- **Only Gentlesmith undos in between:** the target's registration record is the one the transaction left, or was reached from it only by completed `v1 undo` of later transactions on the same target, in reverse order.
+
+So after `A` then `B`, undo `B` first, then `A`. Undoing `A` while `B` is still applied is refused with the exact `v1 undo` command for `B`. A byte changed outside Gentlesmith in the destination or target, or an unknown registration record, is refused with the drifted path. When later transactions were undone in between, the undo preview lists them in `undoneSince` (`[{ transaction, undoneAt }]`) and the human output prints one warning line per transaction, before any `--apply`.
 
 The conflict-free JSON undo preview adds `nextActionJson` alongside the unchanged human-oriented `nextAction`. After consent, execute the returned JSON action verbatim. Successful JSON undo apply (including verified replay) returns `receiptPath` for the sealed undo receipt; read that path directly, without listing folders or guessing filenames. Preview-only commands do not return a completion receipt path.
 

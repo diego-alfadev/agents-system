@@ -1371,6 +1371,9 @@ async function runProfileV1Undo(args: string[], silent = false) {
   else {
     console.log(`Profile v1 undo ${report.status}: ${name}`);
     console.log(`Transaction: ${transactionHash}\nUndo hash: ${report.undoHash}\nDestination: ${report.destination}`);
+    for (const later of report.undoneSince) {
+      console.log(`Warning: later transaction ${later.transaction} was undone at ${later.undoneAt}; this undo restores the state from before ${transactionHash}.`);
+    }
     console.log(`Restore destination: ${report.restoreDestination}\n${nextAction}`);
   }
   return { ...report, view };
