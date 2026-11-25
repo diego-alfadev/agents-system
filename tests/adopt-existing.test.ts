@@ -360,6 +360,30 @@ describe("gentlesmith adopt", () => {
     } finally { await rm(s.root, { recursive: true, force: true }); }
   });
 
+  test("undoing a section edit and then the wrap returns the file to its original hash", async () => {
+    const original = `${HAND_WRITTEN}\n`;
+    const s = await cli(original);
+    try {
+      const adopted = ok(s.run(["adopt", "--target", "claude", "--json"]));
+      const wrap = ok(s.command(adopted.nextActionJson));
+      const wrapped = await readFile(s.destination);
+      const safety = adopted.editThenPreview.sections.find((section: { heading?: string }) => section.heading === "Safety").path;
+      await writeFile(safety, `${await readFile(safety, "utf8")}- Run tests before committing.\n`);
+      const edit = ok(s.command(ok(s.command(adopted.editThenPreview.commandJson)).nextActionJson));
+      expect(edit.status).toBe("applied");
+
+      const undoEdit = ok(s.command(edit.undoPreviewAction));
+      expect(undoEdit.undoneSince).toEqual([]);
+      expect(ok(s.command(undoEdit.nextActionJson)).status).toBe("undone");
+      expect(await readFile(s.destination)).toEqual(wrapped);
+
+      const undoWrap = ok(s.command(wrap.undoPreviewAction));
+      expect(undoWrap.undoneSince.map((entry: { transaction: string }) => entry.transaction)).toEqual([edit.previewHash]);
+      expect(ok(s.command(undoWrap.nextActionJson)).status).toBe("undone");
+      expect(sha256(await readFile(s.destination))).toBe(sha256(original));
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
   test("human output lists the draft sections and the exact preview command after the apply action", async () => {
     const s = await cli(`${HAND_WRITTEN}\n`);
     try {
