@@ -181,3 +181,31 @@ test("a legacy receipt without undoneAt keeps the undo hash stable when its mtim
     expect(applied.undoneSince.map((entry: { transaction: string }) => entry.transaction)).toEqual([s.b]);
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
+
+test("corrupt unrelated completed transaction evidence does not block the undo chain", async () => {
+  const s = await fixture();
+  try {
+    const unrelated = "f".repeat(64);
+    const dir = join(s.runtime, "transactions", "profile-v1", "completed", `codex-${unrelated}`);
+    await mkdir(dir);
+    await writeFile(join(dir, "journal.json"), "{not json");
+    expect(s.undo(s.b).warnings).toEqual([]);
+    const preview = s.undo(s.a);
+    expect(preview.undoneSince.map((entry: { transaction: string }) => entry.transaction)).toEqual([s.b]);
+    expect(preview.warnings.join("\n")).toContain(dir);
+    expect(sha256(await readFile(s.destination))).toBe(sha256(s.destinationBefore));
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("corrupt evidence of a transaction on the undo chain still refuses", async () => {
+  const s = await fixture();
+  try {
+    s.undo(s.b);
+    const journal = join(s.runtime, "transactions", "profile-v1", "completed", `codex-${s.b}`, "journal.json");
+    await writeFile(journal, Buffer.concat([await readFile(journal), Buffer.from(" ")]));
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain(`${s.b} at `);
+    expect(message).toContain("unreadable or tampered");
+    expect(await readFile(s.destination)).toEqual(s.afterA.destination);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});

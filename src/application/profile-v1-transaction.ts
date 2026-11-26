@@ -714,26 +714,34 @@ async function proveUndoBase(runtimeHome: string, name: string, hash: string, re
   const record = await snapshotRegular(registrationPath, true);
   if (!record.exists) throw new Error(`Profile v1 undo refused: registration record ${registrationPath} is missing; inspect target ${name} before undoing.`);
   const recordHash = digest(record.bytes);
+  // Other completed transactions are read only when the record moved on. Evidence
+  // that cannot be verified cannot place its transaction on the chain: it blocks
+  // only when the chain cannot be completed without it, otherwise it is a warning.
   const completed = join(runtimeHome, "transactions", "profile-v1", "completed");
   const later = new Map<string, { hash: string; tx: string }[]>();
-  for (const entry of await readdir(completed)) {
+  const unverified: { hash: string; tx: string }[] = [];
+  if (a.registrationSha256 !== recordHash) for (const entry of await readdir(completed)) {
     const match = new RegExp(`^${name}-([a-f0-9]{64})$`).exec(entry);
     if (!match || match[1] === hash) continue;
     const tx = join(completed, entry);
-    const journal = await snapshotRegular(join(tx, "journal.json"), true);
-    if (!journal.exists) continue;
-    if ((await snapshotRegular(join(tx, "journal.sha256"))).bytes.toString().trim() !== digest(journal.bytes)) {
-      throw new Error(`Profile v1 undo refused: tampered journal for transaction ${match[1]} at ${tx}; inspect it before undoing.`);
-    }
-    const j = JSON.parse(journal.bytes.toString()) as Journal;
-    if (j.targetName !== name || j.previewHash !== match[1]) continue;
-    later.set(j.registrationBeforeSha256, [...later.get(j.registrationBeforeSha256) ?? [], { hash: match[1]!, tx }]);
+    try {
+      const journal = await snapshotRegular(join(tx, "journal.json"));
+      if ((await snapshotRegular(join(tx, "journal.sha256"))).bytes.toString() !== digest(journal.bytes) + "\n") throw new Error("seal");
+      const j = JSON.parse(journal.bytes.toString()) as Journal;
+      if (j.targetName !== name || j.previewHash !== match[1] || !validDigest(j.registrationBeforeSha256)) throw new Error("binding");
+      later.set(j.registrationBeforeSha256, [...later.get(j.registrationBeforeSha256) ?? [], { hash: match[1]!, tx }]);
+    } catch { unverified.push({ hash: match[1]!, tx }); }
   }
   const undone: string[] = [];
   const visited = new Set([hash]);
   let cursor = a.registrationSha256;
   while (cursor !== recordHash) {
     const next = (later.get(cursor) ?? []).filter(candidate => !visited.has(candidate.hash));
+    if (next.length === 0 && unverified.length > 0) {
+      throw new Error(`Profile v1 undo refused: registration record ${registrationPath} cannot be traced back to transaction ${hash}; `
+        + `completed evidence of transaction(s) ${unverified.map(u => `${u.hash} at ${u.tx}`).join(", ")} is unreadable or tampered `
+        + "and may be on that path. Inspect it before undoing.");
+    }
     if (next.length === 0) {
       throw new Error(`Profile v1 undo refused: registration record ${registrationPath} is neither the one transaction ${hash} left `
         + "nor one reached only by Gentlesmith undos of later transactions; something outside Gentlesmith changed it. Inspect it before undoing.");
@@ -765,7 +773,8 @@ async function proveUndoBase(runtimeHome: string, name: string, hash: string, re
   if (!registration || registration.recordHash !== recordHash) {
     throw new Error(`Profile v1 undo refused: registration record ${registrationPath} changed while it was read; preview again.`);
   }
-  return { registrationBytes: record.bytes, undone };
+  const warnings = unverified.map(u => `Ignored unreadable or tampered completed evidence of transaction ${u.hash} at ${u.tx}; it is not on the undo chain.`);
+  return { registrationBytes: record.bytes, undone, warnings };
 }
 
 function sealedUndoBytes(payload: unknown): Buffer {
@@ -781,7 +790,8 @@ async function readSealedUndo(path: string): Promise<{ bytes: Buffer; payload: a
 /** No partial-undo resume: once started, only a validated terminal receipt can replay. */
 export async function undoCompletedProfileV1Transaction(args: UndoArguments): Promise<{
   status: "preview" | "undone" | "unchanged"; target: string; transactionHash: string; undoHash: string;
-  previewPath: string; destination: string; restoreDestination: "bytes" | "absent"; undoneSince: ProfileV1UndoneSince[]; receiptPath?: string;
+  previewPath: string; destination: string; restoreDestination: "bytes" | "absent"; undoneSince: ProfileV1UndoneSince[];
+  warnings: string[]; receiptPath?: string;
 }> {
   const { runtimeHome, targetName: name, transactionHash: hash } = args;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name) || !validDigest(hash)
@@ -795,9 +805,9 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
     const receiptPath = join(tx, "undo.applied.json");
     const terminal = await snapshotRegular(receiptPath, true);
     const previewPath = (undoHash: string) => join(runtimeHome, "previews", "profile-v1-undo", `${name}-${hash}-${undoHash}.json`);
-    const result = (status: "preview" | "undone" | "unchanged", undoHash: string, undoneSince: ProfileV1UndoneSince[]) => ({ status, target: name,
-      transactionHash: hash, undoHash, previewPath: previewPath(undoHash), destination: j.destination,
-      restoreDestination: j.destinationExisted ? "bytes" as const : "absent" as const, undoneSince });
+    const result = (status: "preview" | "undone" | "unchanged", undoHash: string, undoneSince: ProfileV1UndoneSince[], warnings: string[] = []) => ({
+      status, target: name, transactionHash: hash, undoHash, previewPath: previewPath(undoHash), destination: j.destination,
+      restoreDestination: j.destinationExisted ? "bytes" as const : "absent" as const, undoneSince, warnings });
     if (started.exists || terminal.exists) {
       if (!started.exists || !terminal.exists) throw new Error(`Profile v1 undo interrupted/incomplete; inspect retained evidence at ${tx}. Automatic resume is unsupported.`);
       const receipt = (await readSealedUndo(terminal.path)).payload;
@@ -827,7 +837,7 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
       const undoneSince = await describeUndone(runtimeHome, name, undoneTransactions(reviewed.payload));
       return { ...result("unchanged", receipt.undoHash, undoneSince), receiptPath };
     }
-    const { registrationBytes, undone } = await proveUndoBase(runtimeHome, name, hash, j.registrationPath, a, resources);
+    const { registrationBytes, undone, warnings } = await proveUndoBase(runtimeHome, name, hash, j.registrationPath, a, resources);
     const authority = await args.authorize(resources);
     if (!validDigest(authority.hash)) throw new Error("Invalid Profile v1 undo authority binding.");
     const payload = { version: 1, kind: "exact-completed-profile-v1-undo", target: name, transactionHash: hash,
@@ -841,7 +851,7 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
       await ensurePrivateDirectory(join(runtimeHome, "previews"));
       await ensurePrivateDirectory(dirname(path));
       await publishPreviewBytes(path, previewBytes, "Tampered persisted Profile v1 undo preview.");
-      return result("preview", undoHash, undoneSince);
+      return result("preview", undoHash, undoneSince, warnings);
     }
     if (args.expectedUndoHash !== undoHash || !(await snapshotRegular(path)).bytes.equals(previewBytes)) {
       throw new Error("Profile v1 undo preview hash/evidence drift; preview again.");
@@ -894,7 +904,7 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
       registrationSha256: digest(registration), undoneAt: new Date().toISOString() };
     await durableWrite(receiptPath, sealedUndoBytes(receipt), 0o600);
     await syncDir(tx);
-    return { ...result("undone", undoHash, undoneSince), receiptPath };
+    return { ...result("undone", undoHash, undoneSince, warnings), receiptPath };
   };
   return args.apply ? withTargetRegistrationLock(runtimeHome, execute) : execute();
 }
