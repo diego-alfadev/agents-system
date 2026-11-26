@@ -738,8 +738,9 @@ async function proveUndoBase(runtimeHome: string, name: string, hash: string, re
     undoneSince.push(...nested, { transaction: laterHash, undoneAt });
     cursor = receipt.registrationSha256;
   }
-  if (!left(resources.target, a.files.at(-2))) throw foreign(resources.target.path);
-  if (!left(resources.destination, a.files.at(-1))) throw foreign(resources.destination.path);
+  const leftBy = (path: string) => a.files.find(file => file.path === path);
+  if (!left(resources.target, leftBy(resources.target.path))) throw foreign(resources.target.path);
+  if (!left(resources.destination, leftBy(resources.destination.path))) throw foreign(resources.destination.path);
   const registration = await readTargetRegistration(runtimeHome, name);
   if (!registration || registration.recordHash !== recordHash) {
     throw new Error(`Profile v1 undo refused: registration record ${registrationPath} changed while it was read; preview again.`);
