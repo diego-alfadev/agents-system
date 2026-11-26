@@ -145,3 +145,21 @@ test("an undo preview of A pinned before B was undone cannot be applied afterwar
     expect(await readFile(s.destination)).toEqual(s.afterA.destination);
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
+
+test("editing or deleting profile sources does not block undo", async () => {
+  const s = await fixture();
+  try {
+    const beta = join(s.root, "beta", "gentlesmith.profile.yaml");
+    await writeFile(beta, Buffer.concat([await readFile(beta), Buffer.from("# edited\n")]));
+    s.undo(s.b);
+    const preview = ok(s.undoPreview(s.a));
+    await writeFile(join(s.root, "alpha", "rule.md"), "Rule A edited\n");
+    await rm(join(s.root, "alpha", "gentlesmith.profile.yaml"));
+    const applied = ok(s.run(["v1", "undo", "codex", "--transaction", s.a, "--apply", "--expect-undo-sha", preview.undoHash, "--json"]));
+    expect(applied.status).toBe("undone");
+    expect(sha256(await readFile(s.destination))).toBe(sha256(s.destinationBefore));
+    expect(sha256(await readFile(s.target))).toBe(sha256(s.targetBefore));
+    const replay = ok(s.run(["v1", "undo", "codex", "--transaction", s.a, "--apply", "--expect-undo-sha", preview.undoHash, "--json"]));
+    expect(replay.status).toBe("unchanged");
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});

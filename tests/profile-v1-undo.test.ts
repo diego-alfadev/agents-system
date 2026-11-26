@@ -234,14 +234,15 @@ test("requires exact selector, distinct persisted undo hash and explicit confirm
   } finally { await dispose(s); }
 });
 
-for (const resource of ["target", "destination", "profile", "backup", "journal", "receipt", "registration"]) {
+// Profile sources are not undo inputs; see profile-v1-undo-chain.test.ts.
+for (const resource of ["target", "destination", "backup", "journal", "receipt", "registration"]) {
   test(`undo refuses ${resource} drift/tampering before writes`, async () => {
     const s = await fixture();
     try {
       const p = report(s.preview());
       const after = await readFile(s.destination);
       const paths: Record<string, string> = { target: s.target, destination: s.destination,
-        profile: join(s.bundle, "gentlesmith.profile.yaml"), backup: join(s.tx, "destination.before"),
+        backup: join(s.tx, "destination.before"),
         journal: join(s.tx, "journal.json"), receipt: join(s.tx, "applied.json"),
         registration: (await readTargetRegistration(s.runtime, "codex"))!.recordPath };
       const path = paths[resource]!;

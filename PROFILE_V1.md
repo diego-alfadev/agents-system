@@ -396,7 +396,7 @@ The distinct persisted undo preview binds that transaction, verified backups, cu
 
 Undo of a transaction is allowed only when both hold:
 
-- **Content:** the target YAML and destination hold exactly the bytes and mode that transaction left. Inode and timestamps are not compared, because every Gentlesmith write replaces the file. Profile sources are not compared: undo restores from sealed backups and never reads them.
+- **Content:** the target YAML and destination hold exactly the bytes and mode that transaction left. Inode and timestamps are not compared, because every Gentlesmith write replaces the file. Profile sources are neither compared nor bound into the undo preview: undo restores from sealed backups and never reads them, so editing or deleting them after the apply (even between undo preview and `--apply`) does not block undo.
 - **Only Gentlesmith undos in between:** the target's registration record is the one the transaction left, or was reached from it only by completed `v1 undo` of later transactions on the same target, in reverse order.
 
 So after `A` then `B`, undo `B` first, then `A`. Undoing `A` while `B` is still applied is refused with the exact `v1 undo` command for `B`. A byte changed outside Gentlesmith in the destination or target, or an unknown registration record, is refused with the drifted path. When later transactions were undone in between, the undo preview lists them in `undoneSince` (`[{ transaction, undoneAt }]`) and the human output prints one warning line per transaction, before any `--apply`.

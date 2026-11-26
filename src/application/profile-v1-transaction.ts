@@ -597,7 +597,7 @@ export async function rollbackCompletedProfileV1Transaction(runtimeHome: string,
 /** The selected completed transaction is the authority for this inverse only.
  * Manager/path scope is supplied by the CLI, never inferred from empty claims. */
 export type ProfileV1UndoResources = {
-  target: Snapshot; destination: Snapshot; sources: Snapshot[];
+  target: Snapshot; destination: Snapshot;
   targetBefore: Snapshot; destinationBefore: Snapshot; originalIntent: ProfileV1Intent;
 };
 type UndoAuthority = { hash: string; validateDestination: () => Promise<void> };
@@ -662,16 +662,17 @@ async function readUndoEvidence(runtimeHome: string, name: string, hash: string)
     || j.destinationBeforeIdentity.sha256 !== j.destinationBeforeSha256 || j.destinationBeforeIdentity.mode !== j.destinationMode) {
     throw new Error("Tampered completed Profile v1 undo backup/registration.");
   }
-  // Undo restores from sealed backups and never reads profile sources; later
-  // edits to them (or their removal) are not drift for this inverse.
-  const sources = await Promise.all(j.sources.map(f => snapshotRegular(f.path, true)));
-  await assertBoundIdentities(j.identities);
+  // Undo restores from sealed backups and never reads profile sources, so their
+  // identities and bytes are neither checked nor bound into the undo preview:
+  // editing or removing them after the apply is not drift for this inverse.
+  const identities = j.identities.filter(f => f.path === j.target || f.path === j.destination);
+  await assertBoundIdentities(identities);
   const target = await snapshotRegular(j.target), destination = await snapshotRegular(j.destination, true);
-  await assertProfileV1ResourceSeparation(target, destination, sources);
-  const resources: ProfileV1UndoResources = { target, destination, sources, originalIntent: intent,
+  await assertProfileV1ResourceSeparation(target, destination, []);
+  const resources: ProfileV1UndoResources = { target, destination, originalIntent: intent,
     targetBefore: { ...targetBackup, path: j.target, mode: j.targetMode },
     destinationBefore: { ...destinationBackup, path: j.destination, mode: j.destinationMode } };
-  return { tx, j, a, assets, registrationBefore, registrationAfter, resources };
+  return { tx, j, a, assets, identities, registrationBefore, registrationAfter, resources };
 }
 
 export type ProfileV1UndoneSince = { transaction: string; undoneAt: string };
@@ -768,7 +769,7 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
     || (args.apply && !validDigest(args.expectedUndoHash))) throw new Error("Invalid exact Profile v1 undo confirmation/selector.");
   const execute = async () => {
     const data = await readUndoEvidence(runtimeHome, name, hash);
-    const { tx, j, a, assets, resources, registrationBefore } = data;
+    const { tx, j, a, assets, identities, resources, registrationBefore } = data;
     await args.validateScope(resources);
     if ((await snapshotRegular(join(tx, "rollback.started"), true)).exists) throw new Error("Coach rollback evidence cannot authorize public v1 undo.");
     const started = await snapshotRegular(join(tx, "undo.started"), true);
@@ -800,7 +801,8 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
         || JSON.stringify(restoredTarget) !== JSON.stringify(signature(resources.target))
         || JSON.stringify(restoredDestination) !== JSON.stringify(signature(resources.destination))
         || JSON.stringify(assets.map(signature)) !== JSON.stringify(receipt.assets)
-        || JSON.stringify([...resources.sources, resources.target, resources.destination].map(signature)) !== JSON.stringify(receipt.files)
+        || !Array.isArray(receipt.files) || [resources.target, resources.destination].some(file =>
+          JSON.stringify(receipt.files.find((f: { path?: string }) => f.path === file.path)) !== JSON.stringify(signature(file)))
         || !registration || registration.recordHash !== receipt.registrationSha256
         || (args.apply && args.expectedUndoHash !== receipt.undoHash)) throw new Error("Restored Profile v1 undo receipt/resource/registration drift.");
       const undoneSince = Array.isArray(reviewed.payload.undoneSince) ? reviewed.payload.undoneSince as ProfileV1UndoneSince[] : [];
@@ -810,7 +812,7 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
     const authority = await args.authorize(resources);
     if (!validDigest(authority.hash)) throw new Error("Invalid Profile v1 undo authority binding.");
     const payload = { version: 1, kind: "exact-completed-profile-v1-undo", target: name, transactionHash: hash,
-      assets: assets.map(signature), files: [...resources.sources, resources.target, resources.destination].map(signature),
+      assets: assets.map(signature), files: [resources.target, resources.destination].map(signature),
       restore: { targetSha256: j.targetBeforeSha256, targetMode: j.targetMode, destinationExists: j.destinationExisted,
         destinationSha256: j.destinationBeforeSha256, destinationMode: j.destinationMode }, authorityHash: authority.hash,
       registrationSha256: digest(registrationBytes), undoneSince };
@@ -825,9 +827,9 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
       throw new Error("Profile v1 undo preview hash/evidence drift; preview again.");
     }
     const check = async (destination: Snapshot, target = resources.target) => {
-      await assertBoundIdentities(j.identities);
-      await assertProfileV1ResourceSeparation(target, destination, resources.sources);
-      for (const file of [...assets, ...resources.sources, target, destination]) await assertUnchanged(file);
+      await assertBoundIdentities(identities);
+      await assertProfileV1ResourceSeparation(target, destination, []);
+      for (const file of [...assets, target, destination]) await assertUnchanged(file);
       if (!(await snapshotRegular(path)).bytes.equals(previewBytes)) throw new Error("Persisted undo preview drifted before write.");
       if (!(await snapshotRegular(j.registrationPath)).bytes.equals(registrationBytes)) {
         throw new Error(`Profile v1 undo refused: registration record ${j.registrationPath} changed after the undo preview; preview again.`);
@@ -859,16 +861,16 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
     const restoredTarget = await atomicReplace(j.target, resources.targetBefore.bytes, j.targetMode,
       () => check(restoredDestination));
     await writeIdentityEvidence(tx, "undo.target.restored", restoredTarget);
-    for (const file of [...assets, ...resources.sources, restoredTarget, restoredDestination]) await assertUnchanged(file);
-    await assertBoundIdentities(j.identities);
+    for (const file of [...assets, restoredTarget, restoredDestination]) await assertUnchanged(file);
+    await assertBoundIdentities(identities);
     const registration = await transitionTargetRegistration({ home: runtimeHome, name,
       previousRecord: registrationBefore.bytes, expectedRecord: registrationBytes,
       source: resources.targetBefore.bytes, final: resources.targetBefore.bytes,
       operationId: `v1-undo:${hash}:${undoHash}`, expectedIdentity: restoredTarget });
-    for (const file of [...assets, ...resources.sources, restoredTarget, restoredDestination]) await assertUnchanged(file);
+    for (const file of [...assets, restoredTarget, restoredDestination]) await assertUnchanged(file);
     if ((await readTargetRegistration(runtimeHome, name))?.recordHash !== digest(registration)) throw new Error("Restored undo registration drifted before receipt.");
     const receipt = { version: 1, target: name, transactionHash: hash, undoHash, previewSha256: digest(previewBytes),
-      assets: assets.map(signature), files: [...resources.sources, restoredTarget, restoredDestination].map(signature),
+      assets: assets.map(signature), files: [restoredTarget, restoredDestination].map(signature),
       registrationSha256: digest(registration), undoneAt: new Date().toISOString() };
     await durableWrite(receiptPath, sealedUndoBytes(receipt), 0o600);
     await syncDir(tx);
