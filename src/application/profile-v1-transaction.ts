@@ -677,6 +677,28 @@ async function readUndoEvidence(runtimeHome: string, name: string, hash: string)
 
 export type ProfileV1UndoneSince = { transaction: string; undoneAt: string };
 
+/** Undo previews seal only the undone transaction hashes; older previews sealed
+ * `{ transaction, undoneAt }` objects, which are read back by their hash. */
+function undoneTransactions(payload: { undoneSince?: unknown }): string[] {
+  const entries = Array.isArray(payload.undoneSince) ? payload.undoneSince : [];
+  const hashes = entries.map(entry => typeof entry === "string" ? entry : (entry as { transaction?: unknown })?.transaction);
+  if (!hashes.every(validDigest)) throw new Error("Profile v1 undo refused: invalid undoneSince evidence in a sealed undo preview.");
+  return hashes as string[];
+}
+
+/** `undoneAt` is display-only, never hashed: receipts sealed before it was
+ * recorded fall back to their file's mtime, which can change without drift. */
+async function describeUndone(runtimeHome: string, name: string, hashes: string[]): Promise<ProfileV1UndoneSince[]> {
+  return Promise.all(hashes.map(async transaction => {
+    try {
+      const path = join(runtimeHome, "transactions", "profile-v1", "completed", `${name}-${transaction}`, "undo.applied.json");
+      const file = await snapshotRegular(path);
+      const { payload } = await readSealedUndo(path);
+      return { transaction, undoneAt: typeof payload.undoneAt === "string" ? payload.undoneAt : new Date(file.mtimeMs).toISOString() };
+    } catch { return { transaction, undoneAt: "unknown" }; }
+  }));
+}
+
 /** Undo of T is allowed only while the target and destination hold exactly the
  * bytes/mode T left and the registration record is T's own, or was reached from
  * it solely by sealed undos of later transactions in reverse order. Identity
@@ -707,7 +729,7 @@ async function proveUndoBase(runtimeHome: string, name: string, hash: string, re
     if (j.targetName !== name || j.previewHash !== match[1]) continue;
     later.set(j.registrationBeforeSha256, [...later.get(j.registrationBeforeSha256) ?? [], { hash: match[1]!, tx }]);
   }
-  const undoneSince: ProfileV1UndoneSince[] = [];
+  const undone: string[] = [];
   const visited = new Set([hash]);
   let cursor = a.registrationSha256;
   while (cursor !== recordHash) {
@@ -733,10 +755,7 @@ async function proveUndoBase(runtimeHome: string, name: string, hash: string, re
     }
     const reviewed = await readSealedUndo(join(runtimeHome, "previews", "profile-v1-undo", `${name}-${laterHash}-${receipt.undoHash}.json`));
     if (receipt.previewSha256 !== digest(reviewed.bytes)) throw new Error(`Profile v1 undo refused: undo preview for later transaction ${laterHash} does not match its receipt.`);
-    const nested = Array.isArray(reviewed.payload.undoneSince) ? reviewed.payload.undoneSince as ProfileV1UndoneSince[] : [];
-    // Receipts sealed before undoneAt was recorded fall back to their immutable file's mtime.
-    const undoneAt = typeof receipt.undoneAt === "string" ? receipt.undoneAt : new Date(receiptFile.mtimeMs).toISOString();
-    undoneSince.push(...nested, { transaction: laterHash, undoneAt });
+    undone.push(...undoneTransactions(reviewed.payload), laterHash);
     cursor = receipt.registrationSha256;
   }
   const leftBy = (path: string) => a.files.find(file => file.path === path);
@@ -746,7 +765,7 @@ async function proveUndoBase(runtimeHome: string, name: string, hash: string, re
   if (!registration || registration.recordHash !== recordHash) {
     throw new Error(`Profile v1 undo refused: registration record ${registrationPath} changed while it was read; preview again.`);
   }
-  return { registrationBytes: record.bytes, undoneSince };
+  return { registrationBytes: record.bytes, undone };
 }
 
 function sealedUndoBytes(payload: unknown): Buffer {
@@ -805,17 +824,18 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
           JSON.stringify(receipt.files.find((f: { path?: string }) => f.path === file.path)) !== JSON.stringify(signature(file)))
         || !registration || registration.recordHash !== receipt.registrationSha256
         || (args.apply && args.expectedUndoHash !== receipt.undoHash)) throw new Error("Restored Profile v1 undo receipt/resource/registration drift.");
-      const undoneSince = Array.isArray(reviewed.payload.undoneSince) ? reviewed.payload.undoneSince as ProfileV1UndoneSince[] : [];
+      const undoneSince = await describeUndone(runtimeHome, name, undoneTransactions(reviewed.payload));
       return { ...result("unchanged", receipt.undoHash, undoneSince), receiptPath };
     }
-    const { registrationBytes, undoneSince } = await proveUndoBase(runtimeHome, name, hash, j.registrationPath, a, resources);
+    const { registrationBytes, undone } = await proveUndoBase(runtimeHome, name, hash, j.registrationPath, a, resources);
     const authority = await args.authorize(resources);
     if (!validDigest(authority.hash)) throw new Error("Invalid Profile v1 undo authority binding.");
     const payload = { version: 1, kind: "exact-completed-profile-v1-undo", target: name, transactionHash: hash,
       assets: assets.map(signature), files: [resources.target, resources.destination].map(signature),
       restore: { targetSha256: j.targetBeforeSha256, targetMode: j.targetMode, destinationExists: j.destinationExisted,
         destinationSha256: j.destinationBeforeSha256, destinationMode: j.destinationMode }, authorityHash: authority.hash,
-      registrationSha256: digest(registrationBytes), undoneSince };
+      registrationSha256: digest(registrationBytes), undoneSince: undone };
+    const undoneSince = await describeUndone(runtimeHome, name, undone);
     const undoHash = digest(JSON.stringify(payload)), path = previewPath(undoHash), previewBytes = sealedUndoBytes(payload);
     if (!args.apply) {
       await ensurePrivateDirectory(join(runtimeHome, "previews"));

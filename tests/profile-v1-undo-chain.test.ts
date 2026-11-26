@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTargetDefinition, readTargetRegistration } from "../src/application/target-registration";
@@ -161,5 +161,23 @@ test("editing or deleting profile sources does not block undo", async () => {
     expect(sha256(await readFile(s.target))).toBe(sha256(s.targetBefore));
     const replay = ok(s.run(["v1", "undo", "codex", "--transaction", s.a, "--apply", "--expect-undo-sha", preview.undoHash, "--json"]));
     expect(replay.status).toBe("unchanged");
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("a legacy receipt without undoneAt keeps the undo hash stable when its mtime changes", async () => {
+  const s = await fixture();
+  try {
+    s.undo(s.b);
+    const receiptPath = join(s.runtime, "transactions", "profile-v1", "completed", `codex-${s.b}`, "undo.applied.json");
+    const { undoneAt, ...legacy } = JSON.parse((await readFile(receiptPath)).toString()).payload;
+    expect(typeof undoneAt).toBe("string");
+    await writeFile(receiptPath, JSON.stringify({ payload: legacy, sha256: sha256(JSON.stringify(legacy)) }) + "\n");
+    const preview = ok(s.undoPreview(s.a));
+    expect(preview.undoneSince.map((entry: { transaction: string }) => entry.transaction)).toEqual([s.b]);
+    expect(Number.isNaN(Date.parse(preview.undoneSince[0].undoneAt))).toBe(false);
+    await utimes(receiptPath, new Date(), new Date(Date.now() + 60_000));
+    const applied = ok(s.run(["v1", "undo", "codex", "--transaction", s.a, "--apply", "--expect-undo-sha", preview.undoHash, "--json"]));
+    expect(applied.status).toBe("undone");
+    expect(applied.undoneSince.map((entry: { transaction: string }) => entry.transaction)).toEqual([s.b]);
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
