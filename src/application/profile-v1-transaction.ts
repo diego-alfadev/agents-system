@@ -751,10 +751,15 @@ async function proveUndoBase(runtimeHome: string, name: string, hash: string, re
     visited.add(laterHash);
     const receiptFile = await snapshotRegular(join(tx, "undo.applied.json"), true);
     const startedFile = await snapshotRegular(join(tx, "undo.started"), true);
-    if (!receiptFile.exists || !startedFile.exists) {
-      throw new Error(`Profile v1 undo refused: later transaction ${laterHash} on target ${name} is still applied`
-        + `${startedFile.exists ? " (its undo is incomplete; inspect " + tx + ")" : ""}; undo it first: gentlesmith v1 undo ${name} --transaction ${laterHash}`);
+    if (!receiptFile.exists && !startedFile.exists) {
+      throw new Error(`Profile v1 undo refused: later transaction ${laterHash} on target ${name} is still applied; `
+        + `undo it first: gentlesmith v1 undo ${name} --transaction ${laterHash}`);
     }
+    if (!receiptFile.exists) {
+      throw new Error(`Profile v1 undo refused: later transaction ${laterHash} on target ${name} has an undo that started but never finished; `
+        + `inspect retained evidence at ${tx} before undoing ${hash}. Automatic resume is unsupported.`);
+    }
+    if (!startedFile.exists) throw new Error(`Profile v1 undo refused: undo receipt for later transaction ${laterHash} has no start evidence at ${tx}; inspect it before undoing.`);
     const receipt = (await readSealedUndo(receiptFile.path)).payload;
     const started = (await readSealedUndo(startedFile.path)).payload;
     if (receipt.version !== 1 || receipt.target !== name || receipt.transactionHash !== laterHash || !validDigest(receipt.undoHash)

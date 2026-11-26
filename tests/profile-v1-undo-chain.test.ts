@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTargetDefinition, readTargetRegistration } from "../src/application/target-registration";
@@ -48,7 +48,8 @@ async function fixture() {
   const a = apply(await bundle(root, "alpha", "Rule A\n"));
   const afterA = { destination: await readFile(destination), target: await readFile(target) };
   const b = apply(await bundle(root, "beta", "Rule B\n"));
-  return { root, runtime, destination, target, targetBefore, destinationBefore, afterA, a, b, run, undoPreview, undo };
+  const completed = (hash: string) => join(runtime, "transactions", "profile-v1", "completed", `codex-${hash}`);
+  return { root, runtime, destination, target, targetBefore, destinationBefore, afterA, a, b, run, apply, bundle, completed, undoPreview, undo };
 }
 
 function ok(result: { exitCode: number; stderr: Uint8Array; stdout: Uint8Array }) {
@@ -207,5 +208,56 @@ test("corrupt evidence of a transaction on the undo chain still refuses", async 
     expect(message).toContain(`${s.b} at `);
     expect(message).toContain("unreadable or tampered");
     expect(await readFile(s.destination)).toEqual(s.afterA.destination);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+const sealed = (payload: unknown) => JSON.stringify({ payload, sha256: sha256(JSON.stringify(payload)) }) + "\n";
+const transactions = (preview: { undoneSince: { transaction: string }[] }) => preview.undoneSince.map(entry => entry.transaction);
+
+test("three nested undos C, B, A propagate undoneSince in order", async () => {
+  const s = await fixture();
+  try {
+    const afterB = { destination: await readFile(s.destination), target: await readFile(s.target) };
+    const c = s.apply(await s.bundle(s.root, "gamma", "Rule C\n"));
+    refused(s.undoPreview(s.a));
+    expect(refused(s.undoPreview(s.b))).toContain(c);
+    expect(transactions(s.undo(c))).toEqual([]);
+    expect(await readFile(s.destination)).toEqual(afterB.destination);
+    expect(transactions(s.undo(s.b))).toEqual([c]);
+    expect(await readFile(s.target)).toEqual(s.afterA.target);
+    expect(transactions(s.undo(s.a))).toEqual([c, s.b]);
+    expect(sha256(await readFile(s.destination))).toBe(sha256(s.destinationBefore));
+    expect(sha256(await readFile(s.target))).toBe(sha256(s.targetBefore));
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("a later undo that started but never finished refuses with an incomplete-undo message", async () => {
+  const s = await fixture();
+  try {
+    const preview = ok(s.undoPreview(s.b));
+    await writeFile(join(s.completed(s.b), "undo.started"), sealed({ version: 1, transactionHash: s.b, undoHash: preview.undoHash }));
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain(`later transaction ${s.b} on target codex has an undo that started but never finished`);
+    expect(message).toContain(s.completed(s.b));
+    expect(message).not.toContain("still applied");
+    expect(await readFile(s.target)).not.toEqual(s.afterA.target);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("two transactions following the same registration record refuse as ambiguous", async () => {
+  const s = await fixture();
+  try {
+    s.undo(s.b);
+    const twin = "e".repeat(64);
+    await cp(s.completed(s.b), s.completed(twin), { recursive: true });
+    const journal = JSON.parse((await readFile(join(s.completed(twin), "journal.json"))).toString());
+    const bytes = JSON.stringify({ ...journal, previewHash: twin });
+    await writeFile(join(s.completed(twin), "journal.json"), bytes);
+    await writeFile(join(s.completed(twin), "journal.sha256"), sha256(bytes) + "\n");
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain("all followed the same registration record");
+    expect(message).toContain(s.b);
+    expect(message).toContain(twin);
+    expect(await readFile(s.target)).toEqual(s.afterA.target);
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
