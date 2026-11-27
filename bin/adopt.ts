@@ -1,9 +1,15 @@
 #!/usr/bin/env bun
 
 import { readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { resolveRuntimePaths, resolveUserPath } from "./runtime";
-import { adoptionEditHint, buildAdoptionDraft, checkAdoptionTarget, planAdoptionSpan, writeAdoptionDraft } from "../src/application/adopt-existing";
+import {
+  adoptionEditHint, buildAdoptionDraft, checkAdoptionTarget, describeUnmanagedSegments, planAdoptionSpan,
+  planLegacyRegionAdoption, writeAdoptionDraft,
+} from "../src/application/adopt-existing";
+import { readStableImportSource } from "../src/adapters/import-source-file";
+import { recordOwnRegionSourceRead } from "../src/adapters/file-ownership-audit";
+import { inspectManagedRegionBytes } from "../src/domain/managed-regions";
 
 const USAGE = "Usage: gentlesmith adopt --target <installed-target> [--out <draft-dir>] [--json]";
 
@@ -33,17 +39,25 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     source = Buffer.alloc(0);
   }
-  const span = planAdoptionSpan(source);
-  const draft = buildAdoptionDraft({ adopted: span.adopted, profileName: `adopted-${name}`, targetName: name });
-  // The digest suffix lets a re-adopt after the hand-written bytes changed write a fresh
+  // Any Gentlesmith marker means earlier Gentlesmith output: only its region interior may be read.
+  const ownOutput = inspectManagedRegionBytes(source).markers.some(({ owner }) => owner === "gentlesmith");
+  const legacy = ownOutput ? planLegacyRegionAdoption(source) : undefined;
+  const span = legacy ? undefined : planAdoptionSpan(source);
+  const adopted = legacy?.interior ?? span!.adopted;
+  const adoptedSha256 = legacy?.interiorSha256 ?? span!.adoptedSha256;
+  const snapshot = legacy ? (await readStableImportSource(destination)).snapshot : undefined;
+  if (snapshot && snapshot.sha256 !== legacy!.fileSha256) throw new Error(`Destination changed while adopt was reading it: ${destination}`);
+  const draft = buildAdoptionDraft({ adopted, profileName: `adopted-${name}`, targetName: name,
+    ...(legacy ? { origin: "gentlesmith-region" as const } : {}) });
+  // The digest suffix lets a re-adopt after the adopted bytes changed write a fresh
   // draft without touching one an earlier transaction may reference.
-  const outDir = resolveUserPath(options.out ?? join(paths.runtimeHome, "drafts", `adopted-${name}-${span.adoptedSha256.slice(0, 12)}`));
+  const outDir = resolveUserPath(options.out ?? join(paths.runtimeHome, "drafts", `adopted-${name}-${adoptedSha256.slice(0, 12)}`));
   const { manifestPath: manifest, reused } = await writeAdoptionDraft(outDir, draft);
 
   let report: PreviewReport;
   try {
     report = await deps.preview(manifest, name);
-    const planned = report.changes.some(change => change.kind === "destination" && change.action === "adopt-span");
+    const planned = report.changes.some(change => change.kind === "destination" && change.action === (legacy ? "replace-block" : "adopt-span"));
     if (report.conflicts.length > 0 || !report.previewHash || !planned) {
       throw new Error(report.conflicts.join("; ") || "the preview did not plan an in-place adoption");
     }
@@ -56,13 +70,24 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
     throw new Error(`Adoption preview blocked; the draft was removed and nothing was written. ${detail}`);
   }
 
+  const receipt = legacy ? await recordOwnRegionSourceRead({ target: name, source: snapshot!, regionSha256: legacy.interiorSha256,
+    regionStart: legacy.regionStart, regionEnd: legacy.regionEnd, markerSyntax: legacy.syntax, previewHash: report.previewHash!,
+    draftManifest: manifest, auditRoot: join(paths.runtimeHome, "audit", "ownership-overrides"), trustedRoot: dirname(paths.runtimeHome) }) : undefined;
+  const laterSteps = legacy ? describeUnmanagedSegments(legacy.unmanaged) : [];
+
   const result = {
     mode: "read-only",
     target: { name, agent: installed.spec.agent, mode: installed.spec.mode, destination },
     draft: { directory: outDir, manifest, reused,
-      artifacts: draft.artifacts.map(({ ref, heading, start, end }) => ({ ref, ...(heading === undefined ? {} : { heading }), bytes: end - start })) },
-    adoption: { adoptedBytes: span.adopted.length, selectedBytes: span.deleteEnd, adoptedSha256: span.adoptedSha256,
-      selectedSha256: span.selectedSha256, preservedBytes: span.remainder.length },
+      artifacts: draft.artifacts.map(({ ref, heading, fragment, start, end }) => ({ ref, ...(heading === undefined ? {} : { heading }),
+        ...(fragment === undefined ? {} : { fragment }), bytes: end - start })) },
+    adoption: legacy
+      ? { source: "gentlesmith-region", adoptedBytes: legacy.interior.length, interiorSha256: legacy.interiorSha256,
+          fileSha256: legacy.fileSha256, regionStart: legacy.regionStart, regionEnd: legacy.regionEnd, markerSyntax: legacy.syntax,
+          markersRewritten: legacy.markersRewritten, foreignRegions: legacy.foreignRegions,
+          preservedBytes: source.length - (legacy.regionEnd - legacy.regionStart), unmanaged: legacy.unmanaged, auditReceipt: receipt!.path }
+      : { source: "hand-written", adoptedBytes: span!.adopted.length, selectedBytes: span!.deleteEnd, adoptedSha256: span!.adoptedSha256,
+          selectedSha256: span!.selectedSha256, preservedBytes: span!.remainder.length },
     changes: report.changes,
     conflicts: report.conflicts,
     previewHash: report.previewHash,
@@ -70,6 +95,7 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
     nextAction: report.nextAction,
     nextActionJson: `${report.nextAction} --json`,
     editThenPreview: adoptionEditHint({ directory: outDir, manifest, targetName: name, artifacts: draft.artifacts }),
+    laterSteps,
   };
   if (options.json) {
     console.log(JSON.stringify(result, null, 2));
@@ -77,14 +103,24 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
   }
   console.log(`Adoption preview: ${name} → ${destination}`);
   console.log(`Draft: ${manifest} (${draft.artifacts.length} artifact(s))${reused ? "; reused the unchanged draft from an earlier adopt" : ""}`);
-  console.log(`Adopted bytes: ${span.adopted.length}; foreign bytes preserved: ${span.remainder.length}`);
-  console.log("Apply wraps these exact bytes in Gentlesmith marker lines; a newline is added only where the original lacks the line break a marker needs.");
+  if (legacy) {
+    console.log(`Earlier Gentlesmith output: read only the interior of its region (${legacy.interior.length} bytes, sha256 ${legacy.interiorSha256}).`);
+    console.log(`Foreign regions kept byte for byte: ${legacy.foreignRegions}. Audit receipt: ${receipt!.path}`);
+    console.log(legacy.markersRewritten
+      ? "Apply keeps every byte except the two agents-system marker lines, which become the current Gentlesmith markers; undo restores them."
+      : "Apply leaves the file byte-identical; it only puts the region under a registered Profile v1 binding with an undo receipt.");
+    for (const line of laterSteps) console.log(`Later step: ${line}`);
+  } else {
+    console.log(`Adopted bytes: ${span!.adopted.length}; foreign bytes preserved: ${span!.remainder.length}`);
+    console.log("Apply wraps these exact bytes in Gentlesmith marker lines; a newline is added only where the original lacks the line break a marker needs.");
+  }
   console.log(`Preview hash: ${report.previewHash}`);
   console.log("Review this result, then run:");
   console.log(report.nextAction);
   console.log("To change the content instead of only wrapping it, run the command above first, then edit one of these draft section files:");
   for (const section of result.editThenPreview.sections) {
-    console.log(`  ${section.path} (${section.heading === undefined ? "text before the first H2" : `## ${section.heading}`})`);
+    const label = section.fragment !== undefined ? `fragment ${section.fragment}` : section.heading === undefined ? "text before the first H2" : `## ${section.heading}`;
+    console.log(`  ${section.path} (${label})`);
   }
   console.log("Then preview the edit and apply only the command that preview prints:");
   console.log(result.editThenPreview.command);

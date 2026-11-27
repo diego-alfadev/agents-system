@@ -266,7 +266,7 @@ describe("gentlesmith adopt", () => {
 
   test.each([
     ["split unmanaged content", `Intro\n\n${FOREIGN}\nHand-written tail\n`, "split around foreign managed regions"],
-    ["an existing Gentlesmith region", `${START}\nx\n${END}\n`, "already contains a Gentlesmith region"],
+    ["two Gentlesmith regions", `${START}\nx\n${END}\n${START}\ny\n${END}\n`, "more than one Gentlesmith region"],
     ["an empty file", "", "empty or whitespace-only"],
     ["malformed gentle-ai markers", "Intro\n<!-- gentle-ai:persona -->\nno close\n", "malformed managed-region markers"],
     ["a literal gentle-ai marker in prose", "Mention `<!-- gentle-ai:persona` in prose.\n", "literal gentle-ai marker"],

@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { parse as parseYAML, isMap, isScalar, parseDocument } from "yaml";
 import { renderManagedMarkdown } from "../src/adapters/markdown-managed-block";
 import { loadProfileManifest, type ProfileAdoption } from "../src/domain/profile";
-import { composeAdoptionFinal, planAdoptionSpan, proveAdoptionFootprint, wrapAdoptedBlock, type AdoptionSpan } from "../src/application/adopt-existing";
+import { composeAdoptionFinal, planAdoptionSpan, planLegacyRegionAdoption, proveAdoptionFootprint, wrapAdoptedBlock, type AdoptionSpan } from "../src/application/adopt-existing";
 import { buildResourceGraph } from "../src/domain/resource-graph";
 import { BLOCK_START, BLOCK_END, FRAGMENT_MARKER_PREFIX, PACKAGE_ROOT, listInstalledTargets, listLocalProfiles, loadProfile, resolveFragmentPath, resolveRuntimePaths, resolveUserPath, writeRuntimeFile, type NamedTarget, type ProfileSpec, type TargetSpec, loadInstalledTarget } from "./runtime";
 import { runTarget } from "./target";
@@ -1555,6 +1555,7 @@ async function runProfileV1Apply(args: string[], silent = false) {
   const destinationSnapshot = await snapshotRegular(plan.destinationResolved, true);
   await assertProfileV1ResourceSeparation(targetSnapshot, destinationSnapshot, sources);
   const binding = renderProfileV1Binding(targetSnapshot.bytes, profilePath);
+  assertLegacyRegionAdoption(targetName, installed.spec.profile, profilePath, profile.adoption, plan, destinationSnapshot.bytes);
   const authority = await profileV1Authority(installed, candidate, plan, targetSnapshot, destinationSnapshot, binding);
   const authorityHash = authority.hash;
   const intent = { target: targetName, destination: plan.destinationResolved, binding, finalContent: plan.finalContent, authorityHash };
@@ -1577,6 +1578,23 @@ async function runProfileV1Apply(args: string[], silent = false) {
     else console.log(`Profile v1 ${report.status}: ${profile.name} → ${targetName}`);
   }
   return report;
+}
+
+/** Until a target is bound to a manifest adopted from earlier Gentlesmith output, that region must
+ * still hold exactly the interior the draft was built from: the digest recorded at adopt binds it.
+ * Afterwards the region is ours and ordinary edits preview as replacements. */
+function assertLegacyRegionAdoption(targetName: string, boundProfile: string, profilePath: string,
+  adoption: ProfileAdoption | undefined, plan: RenderPlan, destination: Buffer): boolean {
+  if (adoption?.origin !== "gentlesmith-region" || boundProfile === profilePath) return false;
+  let interior: { sha256: string; bytes: Buffer } | undefined;
+  try {
+    const legacy = planLegacyRegionAdoption(destination);
+    interior = { sha256: legacy.interiorSha256, bytes: legacy.interior };
+  } catch { interior = undefined; }
+  if (!interior || interior.sha256 !== adoption.sourceSha256 || !interior.bytes.equals(Buffer.from(plan.composed, "utf8"))) {
+    throw new Error(`Target ${targetName} destination no longer holds the adopted Gentlesmith region bytes; run gentlesmith adopt --target ${targetName} again.`);
+  }
+  return true;
 }
 
 /** Profile v1 keeps generic collision/identity preflight, but adds positive,
@@ -1725,6 +1743,7 @@ async function runProfileV1Preview(args: string[], silent = false) {
     const destinationSnapshot = await snapshotRegular(plan.destinationResolved, true);
     await assertProfileV1ResourceSeparation(targetSnapshot, destinationSnapshot, sources);
     const binding = renderProfileV1Binding(targetSnapshot.bytes, profilePath);
+    const legacyAdoption = assertLegacyRegionAdoption(targetName, installed.spec.profile, profilePath, profile.adoption, plan, destinationSnapshot.bytes);
     const authority = await profileV1Authority(installed, candidate, plan, targetSnapshot, destinationSnapshot, binding);
     const authorityHash = authority.hash;
     const intent = {target: targetName, destination: plan.destinationResolved, binding, finalContent: plan.finalContent, authorityHash};
@@ -1742,6 +1761,9 @@ async function runProfileV1Preview(args: string[], silent = false) {
     }
     if (plan.changeType !== "noop") {
       changes.push({ kind: "destination", path: plan.destinationResolved, action: plan.changeType });
+    } else if (legacyAdoption) {
+      // The reviewed replacement reproduces the region exactly; the transaction still records it.
+      changes.push({ kind: "destination", path: plan.destinationResolved, action: "replace-block", bytes: "unchanged" });
     }
   } catch (error) {
     changes = [];
