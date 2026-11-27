@@ -304,7 +304,8 @@ export async function detectExistingTargetTemplates(paths: RuntimePaths): Promis
 
   for (const template of templates) {
     if (template.name === "agents-project") continue;
-    if (await readInstalledTargetMarkers(template.spec)) {
+    // A destination that cannot be read as the template expects holds no output to detect.
+    if (await readInstalledTargetMarkers(template.spec).catch(() => false)) {
       detected.push(template);
     }
   }
