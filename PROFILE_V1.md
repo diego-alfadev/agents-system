@@ -364,7 +364,7 @@ The check reads the installed targets (or, when none are installed, the built-in
 | `empty` | Destination missing or whitespace-only. | `target add`, the registration review, `v1 preview` of a bound `.yaml` manifest, or `forge` when no manifest is bound. |
 | `hand-written` | Unmanaged text with no Gentlesmith region, optionally followed by well-formed gentle-ai regions (the same rule `adopt` uses). | `adopt --target <id>` once the target is installed and registered. |
 | `gentle-ai-only` | Only gentle-ai regions. | Same as `empty`; the gentle-ai regions stay untouched. |
-| `legacy-gentlesmith` | A Gentlesmith region (canonical or legacy `agents-system` markers) that no registered Profile v1 binding manages. | `null`: not yet supported. Leave the file as it is. |
+| `legacy-gentlesmith` | Earlier Gentlesmith output: one Gentlesmith region (canonical or legacy `agents-system` markers) that no registered Profile v1 binding manages. | `target add --from-existing <id>` when the target is not installed, the registration review when it is unregistered, otherwise `adopt --target <id>`. Unmanaged text outside every region is reported in `later` and left for a separate step. |
 | `managed-in-sync` / `managed-drifted` | A registered target bound to a Profile v1 manifest, as reported by `gentlesmith status`. | `status` (in sync) or `v1 preview` of the bound manifest (drifted). |
 | `refused` | A precise blocker: an installed gentle-ai that is not a verified supported release, or whose `~/.gentle-ai/state.json` is missing, unreadable or corrupt (the reason says which and names `gentle-ai sync`, or `gentle-ai install`, to rewrite it; Gentlesmith never runs them), a destination that cannot be inspected (the reason names the errno, such as `ELOOP` for a symlink loop or `EACCES`), hand-written text split around foreign regions, malformed markers, a literal gentle-ai marker in prose, a byte-order mark, non-UTF-8 bytes, or a disabled or unsupported-mode target. | `null`, or the one fixing command (for example `target enable`). |
 
@@ -434,13 +434,33 @@ Separator rules:
 Only one contiguous unmanaged span can be adopted: either the whole file, or text before well-formed foreign regions such as `<!-- gentle-ai:<id> -->` pairs (nested pairs included). Foreign regions stay byte-identical. `adopt` refuses and writes nothing when:
 
 - the hand-written text is split around foreign regions;
-- the file already contains a Gentlesmith region;
+- the file holds more than one Gentlesmith region (a single one is earlier output; see below);
 - the file is empty or whitespace-only, starts with a byte-order mark, or is not UTF-8;
 - markers are malformed;
 - the adopted text contains a literal `<!-- gentle-ai:` or `<!-- /gentle-ai:` string, which gentle-ai may delete on its next sync;
 - the ownership preflight blocks. In that case its own draft is removed.
 
 Once the region exists, previewing the adopted profile again plans no change. If the hand-written bytes change before apply, the preview and apply refuse and ask you to run `adopt` again; the changed bytes get a new default draft directory, and earlier drafts are left untouched. Running `adopt` again over unchanged bytes reuses that draft and previews it again (`draft.reused: true`), but only when the directory still holds exactly the files adopt would write for the same target and bytes; a draft you edited, or any other existing directory, is refused and left untouched, so pass a new `--out`. A reused draft is kept when the preview blocks.
+
+#### Adopt earlier Gentlesmith output
+
+A destination written by an older Gentlesmith holds one Gentlesmith region, usually followed by gentle-ai regions. Generated output is never a source, with one narrow exception: `adopt` may read the **interior of that single region** (the bytes after the open marker's line break, up to the close marker), because only Gentlesmith wrote it. Foreign regions and any text outside our region are never read as a source, and every other source of generated output (for example `import`) still requires the audited `--ownership-override`.
+
+```sh
+gentlesmith guide --check --target claude --json   # legacy-gentlesmith; next.command registers or adopts
+gentlesmith target add --from-existing             # installs and registers each built-in target whose destination already holds our region
+gentlesmith adopt --target claude --json           # draft from the region interior, then a v1 preview
+```
+
+- The draft has one artifact per `<!-- fragment: <name> -->` line, named after it, with that line kept inside the artifact (leading blank lines join the first one). Without fragment lines it falls back to the per-H2 split. The manifest records `adoption: { render: verbatim, sourceSha256, origin: gentlesmith-region }`; the digest is the interior's.
+- The preview is an ordinary own-region replacement (`changes[].action: replace-block`, with `bytes: unchanged` when the bytes are identical). Applying it rebinds the target to the draft and leaves the file byte-identical; the transaction only establishes management and its undo receipt. Undo returns the original bytes.
+- Regions written with the older `agents-system:start`/`agents-system:end` markers are adopted the same way, except that the own-region write emits only current markers: those two marker lines become `<!-- gentle-ai-overlay:gentlesmith -->` lines, the interior and all other bytes stay identical (`adoption.markersRewritten: true`), and undo restores the old markers.
+- Until the target is bound to the draft, preview and apply refuse if the region no longer holds the interior the draft was built from; run `adopt` again.
+- Each adopt that reaches a preview writes an audit receipt (`operation: own-region-source-read`) under `$GENTLESMITH_HOME/audit/ownership-overrides/`, next to the import override receipts, bound to the file and interior SHA-256 and the preview hash. The receipt records the read; consent is still the hash-bound apply.
+- Text outside every managed region (for example notes between our region and the first gentle-ai region) stays untouched and is reported in `adoption.unmanaged` and `laterSteps`; taking it over is a later, separate step.
+- It refuses and writes nothing for two Gentlesmith regions, malformed markers, a file with only foreign regions, an empty region, markers that do not sit on their own lines, or a literal gentle-ai marker inside the region.
+
+`target add --from-existing [<template>]` registers only `managed-block`/`prepend` built-in templates. The built-in `opencode` template deploys `opencode.json` in `opencode-agent` mode, so earlier output in `~/.config/opencode/AGENTS.md` has no matching template yet and is not detected.
 
 #### Change content after adopting
 

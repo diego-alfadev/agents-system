@@ -143,7 +143,7 @@ describe("gentlesmith guide --check", () => {
       expect(claude!.reason).toContain("gentle-ai");
     }));
 
-  test("legacy Gentlesmith output is reported as not yet supported with no command", async () => {
+  test("legacy Gentlesmith output on a registered target recommends adopt, and adopt agrees", async () => {
     for (const legacy of [
       `${START}\nOld render\n${END}\n`,
       "<!-- agents-system:start profile=jarvis -->\nOld\n<!-- agents-system:end -->\n",
@@ -151,11 +151,20 @@ describe("gentlesmith guide --check", () => {
       await withFixture(legacy, {}, async s => {
         const [claude] = s.check("claude").targets;
         expect(claude!.case).toBe("legacy-gentlesmith");
-        expect(claude!.reason).toContain("not yet supported");
-        expect(claude!.next).toEqual({ command: null, writes: "nothing" });
+        expect(claude!.reason).toContain("reads only that region's interior");
+        expect(claude!.next.command).toBe("gentlesmith adopt --target 'claude'");
+        expect(claude!.next.writes).toContain("not changed until you run the returned v1 apply");
+        expect(json(s.run(["adopt", "--target", "claude", "--json"])).conflicts).toEqual([]);
       });
     }
   });
+
+  test("legacy Gentlesmith output on an unregistered target names the registration review first", () =>
+    withFixture(`${START}\nOld render\n${END}\n`, { install: "unregistered" }, async s => {
+      const [claude] = s.check("claude").targets;
+      expect(claude!.case).toBe("legacy-gentlesmith");
+      expect(claude!.next.command).toContain("gentlesmith target adopt");
+    }));
 
   test("an adopted and applied target is managed-in-sync, then managed-drifted after an edit", () =>
     withFixture(APRIL, {}, async s => {

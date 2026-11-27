@@ -6,7 +6,7 @@ import {
 } from "../../bin/runtime";
 import { parseGentleAiState, type GentleAiVersionObservation } from "../adapters/local-manager-ownership-evidence";
 import { inspectManagedRegionBytes } from "../domain/managed-regions";
-import { AdoptionRefusal, checkAdoptionTarget, planAdoptionSpan } from "./adopt-existing";
+import { AdoptionRefusal, checkAdoptionTarget, describeUnmanagedSegments, planAdoptionSpan, planLegacyRegionAdoption } from "./adopt-existing";
 import { observeDeploymentStatus, type TargetStatus } from "./deployment-status";
 
 export const GUIDE_CHECK_SCHEMA = "gentlesmith.guide-check/v1";
@@ -14,7 +14,8 @@ export type GuideCase =
   | "empty" | "hand-written" | "gentle-ai-only" | "legacy-gentlesmith"
   | "managed-in-sync" | "managed-drifted" | "refused";
 export interface GuideNext { command: string | null; writes: string }
-export interface GuideCheckEntry { target: string; path: string | null; case: GuideCase; reason: string; next: GuideNext }
+/** `later` names work the next command deliberately leaves for a separate step. */
+export interface GuideCheckEntry { target: string; path: string | null; case: GuideCase; reason: string; next: GuideNext; later?: string }
 export interface GuideCheckReport { schema: typeof GUIDE_CHECK_SCHEMA; targets: GuideCheckEntry[] }
 
 export interface GuideCheckDependencies {
@@ -117,14 +118,11 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
       return entry("managed-in-sync", "The Gentlesmith region matches the bound Profile v1 manifest.",
         { command: "gentlesmith status", writes: "nothing" });
     }
-    if (status?.syncState !== "drifted") {
-      return entry("legacy-gentlesmith", "The file holds Gentlesmith output that no registered Profile v1 binding manages (earlier Gentlesmith output). Taking it over is not yet supported; leave the file as it is.");
-    }
+    if (status?.syncState !== "drifted") return legacyEntry({ name, path, installed, source: bytes!, registrationCommand }, context);
   }
 
   const gentleAi = await context.gentleAiRefusal();
   if (gentleAi) return entry("refused", gentleAi);
-
   const kind: GuideCase = content === "gentlesmith" ? "managed-drifted" : content;
   const foreign = bytes ? inspectManagedRegionBytes(bytes).topLevelSpans.length : 0;
   const reasons: Record<Exclude<typeof kind, "legacy-gentlesmith" | "managed-in-sync" | "refused">, string> = {
@@ -154,6 +152,36 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
   if (kind === "managed-drifted" || spec.profile.endsWith(".yaml")) return entry(kind, reason, preview(spec.profile));
   return entry(kind, `${reason} No Profile v1 manifest is bound yet; create one, then preview it for this target.`, { command: "gentlesmith forge",
     writes: `Writes a new profile draft under ${join(context.paths.runtimeHome, "forges")}; ${path} is not changed.` });
+}
+
+/** Earlier Gentlesmith output: register the target first, then adopt its region in place. */
+async function legacyEntry(input: { name: string; path: string; installed: boolean; source: Buffer; registrationCommand?: string },
+  context: Context): Promise<GuideCheckEntry> {
+  const { name, path, installed } = input;
+  const entry = (kind: GuideCase, reason: string, next: GuideNext = NOTHING): GuideCheckEntry => ({ target: name, path, case: kind, reason, next });
+  let legacy;
+  try { legacy = planLegacyRegionAdoption(input.source); }
+  catch (error) {
+    if (error instanceof AdoptionRefusal) return entry("refused", error.message);
+    throw error;
+  }
+  const refusal = await context.gentleAiRefusal();
+  if (refusal) return entry("refused", refusal);
+  const reason = `Earlier Gentlesmith output (${legacy.interior.length} bytes inside its region${legacy.foreignRegions > 0 ? `, followed by ${legacy.foreignRegions} gentle-ai region(s) that stay untouched` : ""}) that no registered Profile v1 binding manages. Adopt reads only that region's interior and keeps every byte outside it.`;
+  const later = legacy.unmanaged.length > 0 ? { later: describeUnmanagedSegments(legacy.unmanaged).join(" ") } : {};
+  const legacyCase = (next: GuideNext, why = reason): GuideCheckEntry => ({ ...entry("legacy-gentlesmith", why, next), ...later });
+  if (!installed) {
+    return legacyCase({ command: `gentlesmith target add --from-existing ${quote(name)}`,
+      writes: `Creates the target definition ${join(context.paths.installedTargetsDir, `${name}.yaml`)} and its registration record; ${path} is not changed.` },
+      `${reason} The target is not installed yet.`);
+  }
+  if (input.registrationCommand) {
+    return legacyCase({ command: input.registrationCommand,
+      writes: `Saves a registration preview under ${context.paths.runtimeHome}; its displayed --apply step records the registration. ${path} is not changed.` },
+      `${reason} The target definition must be registered first.`);
+  }
+  return legacyCase({ command: `gentlesmith adopt --target ${quote(name)}`,
+    writes: `Writes a draft profile from the region's interior under ${join(context.paths.runtimeHome, "drafts")}, an audit receipt under ${join(context.paths.runtimeHome, "audit", "ownership-overrides")} and a v1 preview record; ${path} is not changed until you run the returned v1 apply.` });
 }
 
 /** Returns the bytes, undefined when absent, or a refusal reason. Profile v1 preview and
