@@ -1,4 +1,4 @@
-import { inspectManagedRegions } from "./managed-regions";
+import { inspectManagedRegionBytes, inspectManagedRegions, type ManagedSyntax } from "./managed-regions";
 
 /** Real markers are HTML comments, anywhere on a line and with any internal spacing.
  * Inline code spans and fenced blocks quote markers as documentation, so they are
@@ -32,4 +32,40 @@ function withoutCode(raw: string): string {
   });
   // An unclosed fence is not trusted to hide markers that follow it.
   return lines.join("\n");
+}
+
+export type OwnRegionInteriorRefusal =
+  "malformed-markers" | "multiple-gentlesmith-regions" | "no-gentlesmith-region" | "region-layout" | "empty";
+
+export interface OwnRegionInterior {
+  /** Byte range of the region including both marker lines' markers. */
+  regionStart: number;
+  regionEnd: number;
+  /** Byte range read as a source: after the open marker's newline, up to the close marker. */
+  start: number;
+  end: number;
+  syntax: ManagedSyntax;
+}
+
+/** The single exception to "generated output is never a source": the interior of exactly one
+ * well-formed Gentlesmith region, which only Gentlesmith wrote. Foreign regions and every byte
+ * outside our region stay excluded; callers bind what they read to its sha256. */
+export function locateOwnRegionInterior(source: Uint8Array): OwnRegionInterior | { refusal: OwnRegionInteriorRefusal; detail: string } {
+  const inspection = inspectManagedRegionBytes(source);
+  const own = inspection.markers.filter(({ owner, role }) => owner === "gentlesmith" && role === "open");
+  if (own.length > 1) return { refusal: "multiple-gentlesmith-regions", detail: `${own.length} Gentlesmith region openers` };
+  if (inspection.classification === "malformed" || inspection.diagnostics.length > 0) {
+    return { refusal: "malformed-markers", detail: inspection.diagnostics.map(({ code, line, column }) => `${code} at ${line}:${column}`).join(", ") };
+  }
+  const span = inspection.spans.find(({ owner }) => owner === "gentlesmith");
+  if (!span) return { refusal: "no-gentlesmith-region", detail: "no Gentlesmith region" };
+  const start = span.open.range.utf8End + 1;
+  const end = span.close.range.utf8Start;
+  if (source[span.open.range.utf8End] !== 0x0a || end < start || (end > start && source[end - 1] !== 0x0a)) {
+    return { refusal: "region-layout", detail: "marker lines must each end or start a line" };
+  }
+  if (Buffer.from(source.subarray(start, end)).toString("utf8").trim().length === 0) {
+    return { refusal: "empty", detail: "the Gentlesmith region is empty" };
+  }
+  return { regionStart: span.range.utf8Start, regionEnd: span.range.utf8End, start, end, syntax: span.syntax };
 }
