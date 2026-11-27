@@ -89,6 +89,10 @@ async function addTarget(templateName?: string): Promise<void> {
 async function addTargetsFromExisting(only?: string): Promise<void> {
   const paths = resolveRuntimePaths();
   await ensureRuntimeState(paths);
+  if (only !== undefined) {
+    const known = (await listTargetTemplates(paths)).map(({ name }) => name);
+    if (!known.includes(only)) throw new Error(`unknown template ${only}; known: ${known.join(", ")}`);
+  }
   const qualifies = ({ name, spec }: { name: string; spec: TargetSpec }) =>
     (spec.mode === "managed-block" || spec.mode === "prepend") && (only === undefined || name === only);
   const scan = await detectExistingTargetTemplates(paths);

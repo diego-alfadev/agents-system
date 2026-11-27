@@ -55,6 +55,14 @@ describe("target add --from-existing", () => {
       } finally { await chmod(s.destination, 0o644); }
     }));
 
+  test("an unknown template name exits non-zero and lists the known ones", () =>
+    withCli(LEGACY, { install: false }, async s => {
+      const added = s.run(["target", "add", "--from-existing", "claud"]);
+      expect(added.exitCode).not.toBe(0);
+      expect(added.stderr.toString()).toMatch(/unknown template claud; known: .*\bclaude\b/);
+      expect(existsSync(join(s.runtime, "targets", "claude.yaml"))).toBe(false);
+    }));
+
   test("reports when no built-in destination holds Gentlesmith output", () =>
     withCli("# Hand-written\n", { install: false }, async s => {
       const added = s.run(["target", "add", "--from-existing"]);
