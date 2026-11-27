@@ -10,6 +10,8 @@ import {
 import { readStableImportSource } from "../src/adapters/import-source-file";
 import { recordOwnRegionSourceRead } from "../src/adapters/file-ownership-audit";
 import { inspectManagedRegionBytes } from "../src/domain/managed-regions";
+import { observeDeploymentStatus } from "../src/application/deployment-status";
+import { managedSyncState } from "../src/application/guide-check";
 
 const USAGE = "Usage: gentlesmith adopt --target <installed-target> [--out <draft-dir>] [--json]";
 
@@ -41,6 +43,15 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
   }
   // Any Gentlesmith marker means earlier Gentlesmith output: only its region interior may be read.
   const ownOutput = inspectManagedRegionBytes(source).markers.some(({ owner }) => owner === "gentlesmith");
+  if (ownOutput) {
+    const status = (await observeDeploymentStatus(paths)).targets.find(item => item.name === name);
+    const managed = managedSyncState(status);
+    if (managed) {
+      const profile = resolveUserPath(status!.profile!);
+      throw new Error(`Target ${name} is already managed by a registered Profile v1 binding (${managed}); adopt only takes over earlier Gentlesmith output that no binding manages, and nothing was written. `
+        + `Inspect it with gentlesmith status; to change it, edit the sections of ${profile} and run gentlesmith v1 preview --profile ${quote(profile)} --target ${quote(name)}.`);
+    }
+  }
   const legacy = ownOutput ? planLegacyRegionAdoption(source) : undefined;
   const span = legacy ? undefined : planAdoptionSpan(source);
   const adopted = legacy?.interior ?? span!.adopted;
@@ -125,6 +136,8 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
   console.log("Then preview the edit and apply only the command that preview prints:");
   console.log(result.editThenPreview.command);
 }
+
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 function parseArgs(args: string[]): { target: string; out?: string; json: boolean } {
   const seen = new Set<string>();

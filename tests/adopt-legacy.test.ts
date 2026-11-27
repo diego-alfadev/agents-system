@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENTS_SYSTEM, END, FOREIGN, INTERIOR, LEGACY, LEGACY_WITH_UNMANAGED, START, ok, sha256, withCli } from "./legacy-gentlesmith-fixture";
 
@@ -100,6 +100,30 @@ describe("gentlesmith adopt on legacy Gentlesmith output", () => {
       const undoWrap = ok(s.command(wrap.undoPreviewAction));
       expect(ok(s.command(undoWrap.nextActionJson)).status).toBe("undone");
       expect(sha256(await readFile(s.destination))).toBe(sha256(LEGACY));
+    }));
+
+  test.each([
+    ["in sync", async (_destination: string) => {}, "in-sync"],
+    ["drifted", async (destination: string) => {
+      await writeFile(destination, (await readFile(destination, "utf8")).replace("Conventional commits only.", "Conventional commits."));
+    }, "drifted"],
+  ] as const)("refuses a target already managed by a registered Profile v1 binding (%s) without writing anything", (_label, mutate, state) =>
+    withCli(LEGACY, {}, async s => {
+      const adopted = ok(s.run(["adopt", "--target", "claude", "--json"]));
+      ok(s.command(adopted.nextActionJson));
+      await mutate(s.destination);
+      const status = ok(s.run(["status", "--json"])).targets.find((target: { name: string }) => target.name === "claude");
+      expect(status.syncState).toBe(state);
+      const before = { file: await readFile(s.destination, "utf8"), drafts: await s.draftEntries(), audits: await s.audits(),
+        previews: await readdir(join(s.runtime, "previews", "profile-v1")) };
+      const result = s.run(["adopt", "--target", "claude", "--json"]);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stdout.toString()).toBe("");
+      expect(result.stderr.toString()).toContain(`already managed by a registered Profile v1 binding (${state})`);
+      expect(result.stderr.toString()).toContain("gentlesmith status");
+      expect(result.stderr.toString()).toContain("gentlesmith v1 preview --profile");
+      expect({ file: await readFile(s.destination, "utf8"), drafts: await s.draftEntries(), audits: await s.audits(),
+        previews: await readdir(join(s.runtime, "previews", "profile-v1")) }).toEqual(before);
     }));
 
   test("a stale legacy adopt is refused after the region changes", () =>

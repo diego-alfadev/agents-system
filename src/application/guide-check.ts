@@ -24,6 +24,12 @@ export interface GuideCheckDependencies {
   supportedGentleAiVersions: readonly string[];
 }
 
+/** A registered target whose bound Profile v1 manifest renders its Gentlesmith region is managed, not
+ * earlier output: guide routes it to status or the edit-preview route, and adopt refuses it. */
+export function managedSyncState(status: TargetStatus | undefined): "in-sync" | "drifted" | undefined {
+  return status?.syncState === "in-sync" || status?.syncState === "drifted" ? status.syncState : undefined;
+}
+
 const DEFAULT_TEMPLATES = ["claude", "codex", "opencode"];
 const NOTHING: GuideNext = { command: null, writes: "nothing" };
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -114,11 +120,12 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
 
   if (content === "gentlesmith") {
     const status = installed && registrationCommand === undefined ? await context.status(name) : undefined;
-    if (status?.syncState === "in-sync") {
+    const managed = managedSyncState(status);
+    if (managed === "in-sync") {
       return entry("managed-in-sync", "The Gentlesmith region matches the bound Profile v1 manifest.",
         { command: "gentlesmith status", writes: "nothing" });
     }
-    if (status?.syncState !== "drifted") return legacyEntry({ name, path, installed, source: bytes!, registrationCommand }, context);
+    if (managed !== "drifted") return legacyEntry({ name, path, installed, source: bytes!, registrationCommand }, context);
   }
 
   const gentleAi = await context.gentleAiRefusal();
