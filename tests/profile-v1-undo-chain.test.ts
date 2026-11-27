@@ -183,13 +183,14 @@ test("a legacy receipt without undoneAt keeps the undo hash stable when its mtim
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("corrupt unrelated completed transaction evidence does not block the undo chain", async () => {
+test("corrupt completed evidence that provably follows another record does not block the undo chain", async () => {
   const s = await fixture();
   try {
     const unrelated = "f".repeat(64);
-    const dir = join(s.runtime, "transactions", "profile-v1", "completed", `codex-${unrelated}`);
+    const dir = s.completed(unrelated);
     await mkdir(dir);
-    await writeFile(join(dir, "journal.json"), "{not json");
+    await writeFile(join(dir, "journal.json"), JSON.stringify({ targetName: "codex", previewHash: unrelated, registrationBeforeSha256: "0".repeat(64) }));
+    await writeFile(join(dir, "journal.sha256"), "tampered\n");
     expect(s.undo(s.b).warnings).toEqual([]);
     const preview = s.undo(s.a);
     expect(preview.undoneSince.map((entry: { transaction: string }) => entry.transaction)).toEqual([s.b]);
@@ -198,16 +199,48 @@ test("corrupt unrelated completed transaction evidence does not block the undo c
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("corrupt evidence of a transaction on the undo chain still refuses", async () => {
+test("an unreadable completed journal refuses while the chain needs a step, since its record is unknown", async () => {
+  const s = await fixture();
+  try {
+    const unknown = "f".repeat(64);
+    await mkdir(s.completed(unknown));
+    await writeFile(join(s.completed(unknown), "journal.json"), "{not json");
+    s.undo(s.b);
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain(s.completed(s.b));
+    expect(message).toContain(s.completed(unknown));
+    expect(await readFile(s.destination)).toEqual(s.afterA.destination);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("a tampered twin of a verified successor refuses as ambiguous and names both directories", async () => {
   const s = await fixture();
   try {
     s.undo(s.b);
-    const journal = join(s.runtime, "transactions", "profile-v1", "completed", `codex-${s.b}`, "journal.json");
-    await writeFile(journal, Buffer.concat([await readFile(journal), Buffer.from(" ")]));
+    const twin = "e".repeat(64);
+    await cp(s.completed(s.b), s.completed(twin), { recursive: true });
+    const journal = JSON.parse((await readFile(join(s.completed(twin), "journal.json"))).toString());
+    await writeFile(join(s.completed(twin), "journal.json"), JSON.stringify({ ...journal, previewHash: twin }));
     const message = refused(s.undoPreview(s.a));
-    expect(message).toContain(`${s.b} at `);
-    expect(message).toContain("unreadable or tampered");
-    expect(await readFile(s.destination)).toEqual(s.afterA.destination);
+    expect(message).toContain(s.completed(s.b));
+    expect(message).toContain(s.completed(twin));
+    expect(await readFile(s.target)).toEqual(s.afterA.target);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("a completed directory without journal.json but with other evidence refuses; an empty one is ignored", async () => {
+  const s = await fixture();
+  try {
+    s.undo(s.b);
+    const empty = "d".repeat(64), partial = "c".repeat(64);
+    await mkdir(s.completed(empty));
+    const clean = ok(s.undoPreview(s.a));
+    expect(clean.warnings).toEqual([]);
+    await mkdir(s.completed(partial));
+    await writeFile(join(s.completed(partial), "applied.json"), "{}");
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain(s.completed(partial));
+    expect(message).not.toContain(s.completed(empty));
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 

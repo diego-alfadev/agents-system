@@ -714,33 +714,54 @@ async function proveUndoBase(runtimeHome: string, name: string, hash: string, re
   const record = await snapshotRegular(registrationPath, true);
   if (!record.exists) throw new Error(`Profile v1 undo refused: registration record ${registrationPath} is missing; inspect target ${name} before undoing.`);
   const recordHash = digest(record.bytes);
-  // Other completed transactions are read only when the record moved on. Evidence
-  // that cannot be verified cannot place its transaction on the chain: it blocks
-  // only when the chain cannot be completed without it, otherwise it is a warning.
+  // Other completed transactions are read only when the record moved on. A
+  // transaction applies over exactly one registration record, so it can follow a
+  // walk step only if its record-before is that step's record. Unverifiable
+  // evidence (unsealed, tampered or mis-bound journal) is provably off the path
+  // only when journal.json still parses and names a valid record-before that
+  // differs from every record the walk steps from; such evidence is a warning.
+  // Otherwise its record-before is unknown (journal missing, unreadable or without
+  // a valid digest) and it could follow any step, so every step refuses while it
+  // exists. The record-before of a tampered journal is read from unsealed bytes:
+  // rewriting it hides the directory exactly as deleting it would, which no check
+  // here can detect either. A directory with no entries was never a transaction
+  // (publication renames a fully prepared directory) and is ignored.
   const completed = join(runtimeHome, "transactions", "profile-v1", "completed");
   const later = new Map<string, { hash: string; tx: string }[]>();
-  const unverified: { hash: string; tx: string }[] = [];
+  const unverified: { hash: string; tx: string; recordBefore?: string }[] = [];
   if (a.registrationSha256 !== recordHash) for (const entry of await readdir(completed)) {
     const match = new RegExp(`^${name}-([a-f0-9]{64})$`).exec(entry);
     if (!match || match[1] === hash) continue;
     const tx = join(completed, entry);
+    let recordBefore: string | undefined;
     try {
-      const journal = await snapshotRegular(join(tx, "journal.json"));
-      if ((await snapshotRegular(join(tx, "journal.sha256"))).bytes.toString() !== digest(journal.bytes) + "\n") throw new Error("seal");
+      const journal = await snapshotRegular(join(tx, "journal.json"), true);
+      if (!journal.exists) {
+        if ((await readdir(tx)).length === 0) continue;
+        throw new Error("journal");
+      }
       const j = JSON.parse(journal.bytes.toString()) as Journal;
-      if (j.targetName !== name || j.previewHash !== match[1] || !validDigest(j.registrationBeforeSha256)) throw new Error("binding");
-      later.set(j.registrationBeforeSha256, [...later.get(j.registrationBeforeSha256) ?? [], { hash: match[1]!, tx }]);
-    } catch { unverified.push({ hash: match[1]!, tx }); }
+      if (validDigest(j?.registrationBeforeSha256)) recordBefore = j.registrationBeforeSha256;
+      if ((await snapshotRegular(join(tx, "journal.sha256"))).bytes.toString() !== digest(journal.bytes) + "\n") throw new Error("seal");
+      if (j.targetName !== name || j.previewHash !== match[1] || !recordBefore) throw new Error("binding");
+      later.set(recordBefore, [...later.get(recordBefore) ?? [], { hash: match[1]!, tx }]);
+    } catch { unverified.push({ hash: match[1]!, tx, ...(recordBefore ? { recordBefore } : {}) }); }
   }
   const undone: string[] = [];
   const visited = new Set([hash]);
   let cursor = a.registrationSha256;
   while (cursor !== recordHash) {
     const next = (later.get(cursor) ?? []).filter(candidate => !visited.has(candidate.hash));
-    if (next.length === 0 && unverified.length > 0) {
+    const suspects = unverified.filter(u => u.recordBefore === undefined || u.recordBefore === cursor);
+    if (next.length === 0 && suspects.length > 0) {
       throw new Error(`Profile v1 undo refused: registration record ${registrationPath} cannot be traced back to transaction ${hash}; `
-        + `completed evidence of transaction(s) ${unverified.map(u => `${u.hash} at ${u.tx}`).join(", ")} is unreadable or tampered `
+        + `completed evidence of transaction(s) ${suspects.map(u => `${u.hash} at ${u.tx}`).join(", ")} is unreadable or tampered `
         + "and may be on that path. Inspect it before undoing.");
+    }
+    if (suspects.length > 0) {
+      throw new Error(`Profile v1 undo refused: transaction(s) ${next.map(c => `${c.hash} at ${c.tx}`).join(", ")} followed registration record ${cursor}, `
+        + `but unreadable or tampered completed evidence of transaction(s) ${suspects.map(u => `${u.hash} at ${u.tx}`).join(", ")} `
+        + "may have followed it too; inspect them before undoing.");
     }
     if (next.length === 0) {
       throw new Error(`Profile v1 undo refused: registration record ${registrationPath} is neither the one transaction ${hash} left `
@@ -778,7 +799,7 @@ async function proveUndoBase(runtimeHome: string, name: string, hash: string, re
   if (!registration || registration.recordHash !== recordHash) {
     throw new Error(`Profile v1 undo refused: registration record ${registrationPath} changed while it was read; preview again.`);
   }
-  const warnings = unverified.map(u => `Ignored unreadable or tampered completed evidence of transaction ${u.hash} at ${u.tx}; it is not on the undo chain.`);
+  const warnings = unverified.map(u => `Ignored unreadable or tampered completed evidence of transaction ${u.hash} at ${u.tx}; it names a registration record the undo chain never passes through.`);
   return { registrationBytes: record.bytes, undone, warnings };
 }
 
