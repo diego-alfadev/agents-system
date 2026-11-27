@@ -5,9 +5,9 @@ import { dirname, join } from "node:path";
 import { resolveRuntimePaths, resolveUserPath } from "./runtime";
 import {
   adoptionEditHint, buildAdoptionDraft, checkAdoptionTarget, describeUnmanagedSegments, planAdoptionSpan,
-  planLegacyRegionAdoption, writeAdoptionDraft,
+  planLegacyRegionAdoption, writeAdoptionDraft, type AdoptionSpan, type LegacyRegionAdoption,
 } from "../src/application/adopt-existing";
-import { readStableImportSource } from "../src/adapters/import-source-file";
+import { readStableImportSource, type ImportSourceSnapshot } from "../src/adapters/import-source-file";
 import { recordOwnRegionSourceRead } from "../src/adapters/file-ownership-audit";
 import { inspectManagedRegionBytes } from "../src/domain/managed-regions";
 import { observeDeploymentStatus } from "../src/application/deployment-status";
@@ -21,6 +21,17 @@ interface PreviewReport {
   previewHash?: string;
   previewPath?: string;
   nextAction: string;
+}
+
+type RegionPlan = { kind: "gentlesmith-region"; legacy: LegacyRegionAdoption; snapshot: ImportSourceSnapshot };
+/** Earlier Gentlesmith output (only its region interior may be read) or hand-written bytes, never both. */
+type AdoptionPlan = RegionPlan | { kind: "hand-written"; span: AdoptionSpan };
+
+async function planRegion(source: Buffer, destination: string): Promise<RegionPlan> {
+  const legacy = planLegacyRegionAdoption(source);
+  const { snapshot } = await readStableImportSource(destination);
+  if (snapshot.sha256 !== legacy.fileSha256) throw new Error(`Destination changed while adopt was reading it: ${destination}`);
+  return { kind: "gentlesmith-region", legacy, snapshot };
 }
 
 export interface AdoptDependencies {
@@ -52,26 +63,25 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
         + `Inspect it with gentlesmith status; to change it, edit the sections of ${profile} and run gentlesmith v1 preview --profile ${quote(profile)} --target ${quote(name)}.`);
     }
   }
-  const legacy = ownOutput ? planLegacyRegionAdoption(source) : undefined;
-  const span = legacy ? undefined : planAdoptionSpan(source);
-  const adopted = legacy?.interior ?? span!.adopted;
-  const adoptedSha256 = legacy?.interiorSha256 ?? span!.adoptedSha256;
-  const snapshot = legacy ? (await readStableImportSource(destination)).snapshot : undefined;
-  if (snapshot && snapshot.sha256 !== legacy!.fileSha256) throw new Error(`Destination changed while adopt was reading it: ${destination}`);
+  const plan: AdoptionPlan = ownOutput ? await planRegion(source, destination) : { kind: "hand-written", span: planAdoptionSpan(source) };
+  const [adopted, adoptedSha256] = plan.kind === "gentlesmith-region"
+    ? [plan.legacy.interior, plan.legacy.interiorSha256] : [plan.span.adopted, plan.span.adoptedSha256];
   const draft = buildAdoptionDraft({ adopted, profileName: `adopted-${name}`, targetName: name,
-    ...(legacy ? { origin: "gentlesmith-region" as const } : {}) });
+    ...(plan.kind === "gentlesmith-region" ? { origin: "gentlesmith-region" as const } : {}) });
   // The digest suffix lets a re-adopt after the adopted bytes changed write a fresh
   // draft without touching one an earlier transaction may reference.
   const outDir = resolveUserPath(options.out ?? join(paths.runtimeHome, "drafts", `adopted-${name}-${adoptedSha256.slice(0, 12)}`));
   const { manifestPath: manifest, reused } = await writeAdoptionDraft(outDir, draft);
 
-  let report: PreviewReport;
+  let report: PreviewReport & { previewHash: string };
   try {
-    report = await deps.preview(manifest, name);
-    const planned = report.changes.some(change => change.kind === "destination" && change.action === (legacy ? "replace-block" : "adopt-span"));
-    if (report.conflicts.length > 0 || !report.previewHash || !planned) {
-      throw new Error(report.conflicts.join("; ") || "the preview did not plan an in-place adoption");
+    const preview = await deps.preview(manifest, name);
+    const action = plan.kind === "gentlesmith-region" ? "replace-block" : "adopt-span";
+    const planned = preview.changes.some(change => change.kind === "destination" && change.action === action);
+    if (preview.conflicts.length > 0 || !preview.previewHash || !planned) {
+      throw new Error(preview.conflicts.join("; ") || "the preview did not plan an in-place adoption");
     }
+    report = { ...preview, previewHash: preview.previewHash };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     // A reused draft predates this run and an earlier preview may reference it.
@@ -81,12 +91,12 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
     throw new Error(`Adoption preview blocked; the draft was removed and nothing was written. ${detail}`);
   }
 
-  let receipt: Awaited<ReturnType<typeof recordOwnRegionSourceRead>> | undefined;
-  if (legacy) {
+  const recordReceipt = async (region: RegionPlan): Promise<string> => {
     try {
-      receipt = await recordOwnRegionSourceRead({ target: name, source: snapshot!, regionSha256: legacy.interiorSha256,
-        regionStart: legacy.regionStart, regionEnd: legacy.regionEnd, markerSyntax: legacy.syntax, previewHash: report.previewHash!,
-        draftManifest: manifest, auditRoot: join(paths.runtimeHome, "audit", "ownership-overrides"), trustedRoot: dirname(paths.runtimeHome) });
+      return (await recordOwnRegionSourceRead({ target: name, source: region.snapshot, regionSha256: region.legacy.interiorSha256,
+        regionStart: region.legacy.regionStart, regionEnd: region.legacy.regionEnd, markerSyntax: region.legacy.syntax,
+        previewHash: report.previewHash, draftManifest: manifest, auditRoot: join(paths.runtimeHome, "audit", "ownership-overrides"),
+        trustedRoot: dirname(paths.runtimeHome) })).path;
     } catch (error) {
       // The receipt binds the preview hash, so it can only follow the preview; without it the saved
       // preview must not stay applicable. Apply re-reads that record, so removing it fails apply closed.
@@ -94,8 +104,9 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
       if (!reused) await rm(outDir, { recursive: true, force: true });
       throw new Error(`Adoption audit receipt could not be written; the preview was removed${reused ? " and the existing draft was kept" : " with the draft"}, and the destination was not changed. ${error instanceof Error ? error.message : String(error)}`);
     }
-  }
-  const laterSteps = legacy ? describeUnmanagedSegments(legacy.unmanaged) : [];
+  };
+  const recorded = plan.kind === "gentlesmith-region" ? { ...plan, receiptPath: await recordReceipt(plan) } : plan;
+  const laterSteps = recorded.kind === "gentlesmith-region" ? describeUnmanagedSegments(recorded.legacy.unmanaged) : [];
 
   const result = {
     mode: "read-only",
@@ -103,13 +114,14 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
     draft: { directory: outDir, manifest, reused,
       artifacts: draft.artifacts.map(({ ref, heading, fragment, start, end }) => ({ ref, ...(heading === undefined ? {} : { heading }),
         ...(fragment === undefined ? {} : { fragment }), bytes: end - start })) },
-    adoption: legacy
-      ? { source: "gentlesmith-region", adoptedBytes: legacy.interior.length, interiorSha256: legacy.interiorSha256,
-          fileSha256: legacy.fileSha256, regionStart: legacy.regionStart, regionEnd: legacy.regionEnd, markerSyntax: legacy.syntax,
-          markersRewritten: legacy.markersRewritten, foreignRegions: legacy.foreignRegions,
-          preservedBytes: source.length - (legacy.regionEnd - legacy.regionStart), unmanaged: legacy.unmanaged, auditReceipt: receipt!.path }
-      : { source: "hand-written", adoptedBytes: span!.adopted.length, selectedBytes: span!.deleteEnd, adoptedSha256: span!.adoptedSha256,
-          selectedSha256: span!.selectedSha256, preservedBytes: span!.remainder.length },
+    adoption: recorded.kind === "gentlesmith-region"
+      ? { source: "gentlesmith-region", adoptedBytes: recorded.legacy.interior.length, interiorSha256: recorded.legacy.interiorSha256,
+          fileSha256: recorded.legacy.fileSha256, regionStart: recorded.legacy.regionStart, regionEnd: recorded.legacy.regionEnd,
+          markerSyntax: recorded.legacy.syntax, markersRewritten: recorded.legacy.markersRewritten, foreignRegions: recorded.legacy.foreignRegions,
+          preservedBytes: source.length - (recorded.legacy.regionEnd - recorded.legacy.regionStart), unmanaged: recorded.legacy.unmanaged,
+          auditReceipt: recorded.receiptPath }
+      : { source: "hand-written", adoptedBytes: recorded.span.adopted.length, selectedBytes: recorded.span.deleteEnd,
+          adoptedSha256: recorded.span.adoptedSha256, selectedSha256: recorded.span.selectedSha256, preservedBytes: recorded.span.remainder.length },
     changes: report.changes,
     conflicts: report.conflicts,
     previewHash: report.previewHash,
@@ -125,15 +137,16 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
   }
   console.log(`Adoption preview: ${name} → ${destination}`);
   console.log(`Draft: ${manifest} (${draft.artifacts.length} artifact(s))${reused ? "; reused the unchanged draft from an earlier adopt" : ""}`);
-  if (legacy) {
+  if (recorded.kind === "gentlesmith-region") {
+    const { legacy } = recorded;
     console.log(`Earlier Gentlesmith output: read only the interior of its region (${legacy.interior.length} bytes, sha256 ${legacy.interiorSha256}).`);
-    console.log(`Foreign regions kept byte for byte: ${legacy.foreignRegions}. Audit receipt: ${receipt!.path}`);
+    console.log(`Foreign regions kept byte for byte: ${legacy.foreignRegions}. Audit receipt: ${recorded.receiptPath}`);
     console.log(legacy.markersRewritten
       ? "Apply keeps every byte except the two agents-system marker lines, which become the current Gentlesmith markers; undo restores them."
       : "Apply leaves the file byte-identical; it only puts the region under a registered Profile v1 binding with an undo receipt.");
     for (const line of laterSteps) console.log(`Later step: ${line}`);
   } else {
-    console.log(`Adopted bytes: ${span!.adopted.length}; foreign bytes preserved: ${span!.remainder.length}`);
+    console.log(`Adopted bytes: ${recorded.span.adopted.length}; foreign bytes preserved: ${recorded.span.remainder.length}`);
     console.log("Apply wraps these exact bytes in Gentlesmith marker lines; a newline is added only where the original lacks the line break a marker needs.");
   }
   console.log(`Preview hash: ${report.previewHash}`);

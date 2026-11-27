@@ -140,6 +140,20 @@ describe("gentlesmith adopt on legacy Gentlesmith output", () => {
       expect(await readFile(s.destination, "utf8")).toBe(LEGACY);
     }));
 
+  const TOP_LEVEL = ["mode", "target", "draft", "adoption", "changes", "conflicts", "previewHash", "previewPath",
+    "nextAction", "nextActionJson", "editThenPreview", "laterSteps"];
+  test.each([
+    ["earlier Gentlesmith output", LEGACY, ["source", "adoptedBytes", "interiorSha256", "fileSha256", "regionStart", "regionEnd",
+      "markerSyntax", "markersRewritten", "foreignRegions", "preservedBytes", "unmanaged", "auditReceipt"]],
+    ["hand-written instructions", `# Hand-written\n\nKeep me.\n\n${FOREIGN}`, ["source", "adoptedBytes", "selectedBytes", "adoptedSha256",
+      "selectedSha256", "preservedBytes"]],
+  ])("keeps the adopt --json shape for %s", (_label, original, adoptionKeys) =>
+    withCli(original, {}, async s => {
+      const adopted = ok(s.run(["adopt", "--target", "claude", "--json"]));
+      expect(Object.keys(adopted)).toEqual(TOP_LEVEL);
+      expect(Object.keys(adopted.adoption)).toEqual(adoptionKeys);
+    }));
+
   test("a stale legacy adopt is refused after the region changes", () =>
     withCli(LEGACY, {}, async s => {
       const adopted = ok(s.run(["adopt", "--target", "claude", "--json"]));
