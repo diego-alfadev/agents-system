@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENTS_SYSTEM, END, FOREIGN, INTERIOR, LEGACY, LEGACY_WITH_UNMANAGED, START, ok, sha256, withCli } from "./legacy-gentlesmith-fixture";
 
@@ -124,6 +124,20 @@ describe("gentlesmith adopt on legacy Gentlesmith output", () => {
       expect(result.stderr.toString()).toContain("gentlesmith v1 preview --profile");
       expect({ file: await readFile(s.destination, "utf8"), drafts: await s.draftEntries(), audits: await s.audits(),
         previews: await readdir(join(s.runtime, "previews", "profile-v1")) }).toEqual(before);
+    }));
+
+  test("a failed audit receipt leaves no applicable preview and no draft", () =>
+    withCli(LEGACY, {}, async s => {
+      await mkdir(join(s.runtime, "audit"), { recursive: true });
+      await writeFile(join(s.runtime, "audit", "ownership-overrides"), "not a directory");
+      const result = s.run(["adopt", "--target", "claude", "--json"]);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stdout.toString()).toBe("");
+      expect(result.stderr.toString()).toContain("audit receipt could not be written");
+      const previews = join(s.runtime, "previews", "profile-v1");
+      expect(existsSync(previews) ? await readdir(previews) : []).toEqual([]);
+      expect(await s.draftEntries()).toEqual([]);
+      expect(await readFile(s.destination, "utf8")).toBe(LEGACY);
     }));
 
   test("a stale legacy adopt is refused after the region changes", () =>

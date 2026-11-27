@@ -81,9 +81,20 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
     throw new Error(`Adoption preview blocked; the draft was removed and nothing was written. ${detail}`);
   }
 
-  const receipt = legacy ? await recordOwnRegionSourceRead({ target: name, source: snapshot!, regionSha256: legacy.interiorSha256,
-    regionStart: legacy.regionStart, regionEnd: legacy.regionEnd, markerSyntax: legacy.syntax, previewHash: report.previewHash!,
-    draftManifest: manifest, auditRoot: join(paths.runtimeHome, "audit", "ownership-overrides"), trustedRoot: dirname(paths.runtimeHome) }) : undefined;
+  let receipt: Awaited<ReturnType<typeof recordOwnRegionSourceRead>> | undefined;
+  if (legacy) {
+    try {
+      receipt = await recordOwnRegionSourceRead({ target: name, source: snapshot!, regionSha256: legacy.interiorSha256,
+        regionStart: legacy.regionStart, regionEnd: legacy.regionEnd, markerSyntax: legacy.syntax, previewHash: report.previewHash!,
+        draftManifest: manifest, auditRoot: join(paths.runtimeHome, "audit", "ownership-overrides"), trustedRoot: dirname(paths.runtimeHome) });
+    } catch (error) {
+      // The receipt binds the preview hash, so it can only follow the preview; without it the saved
+      // preview must not stay applicable. Apply re-reads that record, so removing it fails apply closed.
+      if (report.previewPath) await rm(report.previewPath, { force: true });
+      if (!reused) await rm(outDir, { recursive: true, force: true });
+      throw new Error(`Adoption audit receipt could not be written; the preview was removed${reused ? " and the existing draft was kept" : " with the draft"}, and the destination was not changed. ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   const laterSteps = legacy ? describeUnmanagedSegments(legacy.unmanaged) : [];
 
   const result = {
