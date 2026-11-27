@@ -687,15 +687,19 @@ function undoneTransactions(payload: { undoneSince?: unknown }): string[] {
 }
 
 /** `undoneAt` is display-only, never hashed: receipts sealed before it was
- * recorded fall back to their file's mtime, which can change without drift. */
+ * recorded fall back to their file's mtime, which can change without drift.
+ * Every hash is on the proven chain, so a missing or tampered receipt is an
+ * evidence failure, not a missing timestamp. */
 async function describeUndone(runtimeHome: string, name: string, hashes: string[]): Promise<ProfileV1UndoneSince[]> {
   return Promise.all(hashes.map(async transaction => {
+    const path = join(runtimeHome, "transactions", "profile-v1", "completed", `${name}-${transaction}`, "undo.applied.json");
     try {
-      const path = join(runtimeHome, "transactions", "profile-v1", "completed", `${name}-${transaction}`, "undo.applied.json");
       const file = await snapshotRegular(path);
       const { payload } = await readSealedUndo(path);
       return { transaction, undoneAt: typeof payload.undoneAt === "string" ? payload.undoneAt : new Date(file.mtimeMs).toISOString() };
-    } catch { return { transaction, undoneAt: "unknown" }; }
+    } catch (error) {
+      throw new Error(`Profile v1 undo refused: undo receipt of transaction ${transaction} at ${path} cannot be verified; inspect it before undoing. Cause: ${String(error)}`);
+    }
   }));
 }
 

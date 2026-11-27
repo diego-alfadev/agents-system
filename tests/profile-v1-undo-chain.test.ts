@@ -244,6 +244,31 @@ test("a completed directory without journal.json but with other evidence refuses
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
+test("a replayed undo refuses when the receipt of a transaction it undid in between is tampered", async () => {
+  const s = await fixture();
+  try {
+    s.undo(s.b);
+    const preview = s.undo(s.a);
+    const receipt = join(s.completed(s.b), "undo.applied.json");
+    await writeFile(receipt, Buffer.concat([await readFile(receipt), Buffer.from(" ")]));
+    const message = refused(s.run(["v1", "undo", "codex", "--transaction", s.a, "--apply", "--expect-undo-sha", preview.undoHash, "--json"]));
+    expect(message).toContain(receipt);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("corrupt evidence of a transaction on the undo chain still refuses", async () => {
+  const s = await fixture();
+  try {
+    s.undo(s.b);
+    const journal = join(s.runtime, "transactions", "profile-v1", "completed", `codex-${s.b}`, "journal.json");
+    await writeFile(journal, Buffer.concat([await readFile(journal), Buffer.from(" ")]));
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain(`${s.b} at `);
+    expect(message).toContain("unreadable or tampered");
+    expect(await readFile(s.destination)).toEqual(s.afterA.destination);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
 const sealed = (payload: unknown) => JSON.stringify({ payload, sha256: sha256(JSON.stringify(payload)) }) + "\n";
 const transactions = (preview: { undoneSince: { transaction: string }[] }) => preview.undoneSince.map(entry => entry.transaction);
 
