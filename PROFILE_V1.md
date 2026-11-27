@@ -460,7 +460,7 @@ gentlesmith adopt --target claude --json           # draft from the region inter
 - Text outside every managed region (for example notes between our region and the first gentle-ai region) stays untouched and is reported in `adoption.unmanaged` and `laterSteps`; taking it over is a later, separate step.
 - It refuses and writes nothing for two Gentlesmith regions, malformed markers, a file with only foreign regions, an empty region, markers that do not sit on their own lines, or a literal gentle-ai marker inside the region.
 
-`target add --from-existing [<template>]` registers only `managed-block`/`prepend` built-in templates. The built-in `opencode` template deploys `opencode.json` in `opencode-agent` mode, so earlier output in `~/.config/opencode/AGENTS.md` has no matching template yet and is not detected.
+`target add --from-existing [<template>]` registers only `managed-block`/`prepend` built-in templates. Only a missing destination counts as holding no output: one that exists but cannot be read (for example `EACCES` or `ELOOP`) is listed with its path and errno, nothing is installed for it, and the command exits non-zero. The built-in `opencode` template deploys `opencode.json` in `opencode-agent` mode, so earlier output in `~/.config/opencode/AGENTS.md` has no matching template yet and is not detected.
 
 #### Change content after adopting
 

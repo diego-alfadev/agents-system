@@ -89,10 +89,12 @@ async function addTarget(templateName?: string): Promise<void> {
 async function addTargetsFromExisting(only?: string): Promise<void> {
   const paths = resolveRuntimePaths();
   await ensureRuntimeState(paths);
-  const detected = (await detectExistingTargetTemplates(paths))
-    .filter(({ spec }) => spec.mode === "managed-block" || spec.mode === "prepend")
-    .filter(({ name }) => only === undefined || name === only);
-  if (detected.length === 0) {
+  const qualifies = ({ name, spec }: { name: string; spec: TargetSpec }) =>
+    (spec.mode === "managed-block" || spec.mode === "prepend") && (only === undefined || name === only);
+  const scan = await detectExistingTargetTemplates(paths);
+  const detected = scan.detected.filter(qualifies);
+  const failures = scan.failures.filter(({ template }) => qualifies(template));
+  if (detected.length === 0 && failures.length === 0) {
     console.log(only === undefined
       ? "No built-in target destination holds Gentlesmith output; nothing was installed."
       : `The ${only} target destination holds no Gentlesmith output (or ${only} is not a managed-block/prepend template); nothing was installed.`);
@@ -102,7 +104,12 @@ async function addTargetsFromExisting(only?: string): Promise<void> {
     console.log(`Detected Gentlesmith output: ${template.name} → ${resolveUserPath(template.spec.destination)}`);
     await addTarget(template.name);
   }
-  console.log(`Next: gentlesmith adopt --target <name> previews taking over the region; no agent file was changed.`);
+  if (detected.length > 0) console.log(`Next: gentlesmith adopt --target <name> previews taking over the region; no agent file was changed.`);
+  if (failures.length > 0) {
+    throw new Error(["Some built-in target destinations exist but could not be read, so whether they hold Gentlesmith output is unknown; nothing was installed for them:",
+      ...failures.map(({ template, path, code, message }) => `  ${template.name}: cannot read ${path} (${code}): ${message}`),
+      "Restore read access or fix the path, then run gentlesmith target add --from-existing again."].join("\n"));
+  }
 }
 
 async function setTargetEnabled(name: string | undefined, enabled: boolean): Promise<void> {

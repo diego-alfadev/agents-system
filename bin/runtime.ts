@@ -283,34 +283,47 @@ export function stripManagedBlock(content: string): string {
 
 async function readInstalledTargetMarkers(spec: TargetSpec): Promise<boolean> {
   const destination = resolveUserPath(spec.destination);
-  if (!existsSync(destination)) return false;
-
-  if (spec.mode === "per-fragment") {
-    const entries = (await readdir(destination)).filter((f) => f.endsWith(".mdc"));
-    for (const file of entries) {
-      const raw = await readFile(join(destination, file), "utf8");
-      if (raw.includes(FRAGMENT_MARKER_PREFIX)) return true;
+  try {
+    if (spec.mode === "per-fragment") {
+      const entries = (await readdir(destination)).filter((f) => f.endsWith(".mdc"));
+      for (const file of entries) {
+        const raw = await readFile(join(destination, file), "utf8");
+        if (raw.includes(FRAGMENT_MARKER_PREFIX)) return true;
+      }
+      return false;
     }
-    return false;
+    return hasManagedBlock(await readFile(destination, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
-
-  const raw = await readFile(destination, "utf8");
-  return hasManagedBlock(raw);
 }
 
-export async function detectExistingTargetTemplates(paths: RuntimePaths): Promise<NamedTarget[]> {
+export interface TargetDetectionFailure {
+  template: NamedTarget;
+  path: string;
+  code: string;
+  message: string;
+}
+
+/** Only a missing destination means "no output here"; any other read failure is reported for that
+ * template, so an unreadable file is never mistaken for one that holds no Gentlesmith output. */
+export async function detectExistingTargetTemplates(paths: RuntimePaths): Promise<{ detected: NamedTarget[]; failures: TargetDetectionFailure[] }> {
   const templates = await listTargetTemplates(paths);
   const detected: NamedTarget[] = [];
+  const failures: TargetDetectionFailure[] = [];
 
   for (const template of templates) {
     if (template.name === "agents-project") continue;
-    // A destination that cannot be read as the template expects holds no output to detect.
-    if (await readInstalledTargetMarkers(template.spec).catch(() => false)) {
-      detected.push(template);
+    try {
+      if (await readInstalledTargetMarkers(template.spec)) detected.push(template);
+    } catch (error) {
+      failures.push({ template, path: resolveUserPath(template.spec.destination),
+        code: (error as NodeJS.ErrnoException).code ?? "unknown error", message: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  return detected;
+  return { detected, failures };
 }
 
 export async function ensureRuntimeState(paths: RuntimePaths): Promise<void> {
