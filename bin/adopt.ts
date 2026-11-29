@@ -3,6 +3,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolveRuntimePaths, resolveUserPath } from "./runtime";
+import { resolveDestinationLink } from "../src/adapters/destination-link";
 import {
   adoptionEditHint, buildAdoptionDraft, checkAdoptionTarget, describeUnmanagedSegments, planAdoptionSpan,
   planLegacyRegionAdoption, writeAdoptionDraft, type AdoptionSpan, type LegacyRegionAdoption,
@@ -45,7 +46,9 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) throw new Error(`Invalid target name: ${name}`);
   const target = await checkAdoptionTarget(paths, name);
   if (!target.ok) throw new Error(target.message);
-  const { installed, destination } = target;
+  const { installed } = target;
+  // A linked destination is read at the file it resolves to; preview binds the link itself.
+  const destination = (await resolveDestinationLink(target.destination))?.resolved ?? target.destination;
   let source: Buffer;
   try { source = await readFile(destination); }
   catch (error) {

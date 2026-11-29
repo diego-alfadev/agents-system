@@ -1,5 +1,6 @@
-import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { lstat, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { DestinationLinkRefusal, resolveDestinationLink } from "../adapters/destination-link";
 import {
   listInstalledTargets, listTargetTemplates, resolveUserPath,
   type NamedTarget, type RuntimePaths, type TargetSpec,
@@ -54,7 +55,7 @@ export async function checkGuideTargets(
   let gentleAi: Promise<string | undefined> | undefined;
   let status: Promise<TargetStatus[]> | undefined;
   const context: Context = {
-    paths,
+    paths, home: deps.home,
     gentleAiRefusal: () => gentleAi ??= gentleAiRefusal(deps),
     status: async name => (await (status ??= observeDeploymentStatus(paths).then(report => report.targets))).find(item => item.name === name),
   };
@@ -76,6 +77,7 @@ export async function checkGuideTargets(
 
 interface Context {
   paths: RuntimePaths;
+  home: string;
   gentleAiRefusal(): Promise<string | undefined>;
   status(name: string): Promise<TargetStatus | undefined>;
 }
@@ -83,7 +85,8 @@ interface Context {
 async function checkTarget(target: NamedTarget, installed: boolean, context: Context): Promise<GuideCheckEntry> {
   const { name, spec } = target;
   const path = resolveUserPath(spec.destination);
-  const entry = (kind: GuideCase, reason: string, next: GuideNext = NOTHING): GuideCheckEntry => ({ target: name, path, case: kind, reason, next });
+  let linkNote = "";
+  const entry = (kind: GuideCase, reason: string, next: GuideNext = NOTHING): GuideCheckEntry => ({ target: name, path, case: kind, reason: reason + linkNote, next });
 
   let registrationCommand: string | undefined;
   if (installed) {
@@ -103,8 +106,10 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
     return entry("refused", `Target mode ${spec.mode} is not supported by adopt or Profile v1 deployment; only managed-block and prepend targets are.`);
   }
 
-  const bytes = await readDestination(path);
-  if (typeof bytes === "string") return entry("refused", bytes);
+  const read = await readDestination(path, context.home);
+  if (typeof read === "string") return entry("refused", read);
+  const { bytes, link } = read;
+  if (link) linkNote = ` The destination is a symbolic link to ${link.resolved}; Gentlesmith writes that file in place and leaves the link unchanged.`;
   let content: "empty" | "hand-written" | "gentle-ai-only" | "gentlesmith";
   let adoptedBytes = 0;
   try {
@@ -125,7 +130,7 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
       return entry("managed-in-sync", "The Gentlesmith region matches the bound Profile v1 manifest.",
         { command: "gentlesmith status", writes: "nothing" });
     }
-    if (managed !== "drifted") return legacyEntry({ name, path, installed, source: bytes!, registrationCommand }, context);
+    if (managed !== "drifted") return legacyEntry({ name, path, installed, source: bytes!, registrationCommand, linkNote }, context);
   }
 
   const gentleAi = await context.gentleAiRefusal();
@@ -162,10 +167,10 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
 }
 
 /** Earlier Gentlesmith output: register the target first, then adopt its region in place. */
-async function legacyEntry(input: { name: string; path: string; installed: boolean; source: Buffer; registrationCommand?: string },
+async function legacyEntry(input: { name: string; path: string; installed: boolean; source: Buffer; registrationCommand?: string; linkNote: string },
   context: Context): Promise<GuideCheckEntry> {
   const { name, path, installed } = input;
-  const entry = (kind: GuideCase, reason: string, next: GuideNext = NOTHING): GuideCheckEntry => ({ target: name, path, case: kind, reason, next });
+  const entry = (kind: GuideCase, reason: string, next: GuideNext = NOTHING): GuideCheckEntry => ({ target: name, path, case: kind, reason: reason + input.linkNote, next });
   let legacy;
   try { legacy = planLegacyRegionAdoption(input.source); }
   catch (error) {
@@ -191,31 +196,27 @@ async function legacyEntry(input: { name: string; path: string; installed: boole
     writes: `Writes a draft profile from the region's interior under ${join(context.paths.runtimeHome, "drafts")}, an audit receipt under ${join(context.paths.runtimeHome, "audit", "ownership-overrides")} and a v1 preview record; ${path} is not changed until you run the returned v1 apply.` });
 }
 
-/** Returns the bytes, undefined when absent, or a refusal reason. Profile v1 preview and
- * apply require a regular, unlinked file and never write through a symlink, so a
- * symlinked destination is refused here too rather than classified by its target.
+/** Returns the bytes (undefined when absent) or a refusal reason. A symbolic link is followed
+ * exactly as Profile v1 preview resolves it: to a regular, singly linked file inside the home
+ * directory, which is then classified; any other link is refused with the reason preview gives.
  * Any other failure to inspect the destination is a refusal for this target only. */
-async function readDestination(path: string): Promise<Buffer | undefined | string> {
+async function readDestination(path: string, home: string): Promise<{ bytes: Buffer | undefined; link?: { resolved: string } } | string> {
   try {
-    let info;
-    try { info = await lstat(path); }
+    let link;
+    try { link = await resolveDestinationLink(path, home); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      if (error instanceof DestinationLinkRefusal) return error.message;
       throw error;
     }
-    if (info.isSymbolicLink()) {
-      const link = resolvePath(dirname(path), await readlink(path));
-      let target;
-      try { target = await stat(path); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return `The destination is a symbolic link to ${link}, which does not exist.`;
-        throw error;
-      }
-      if (!target.isFile()) return `The destination is a symbolic link to ${link}, which is not a regular file.`;
-      return `The destination is a symbolic link to ${await realpath(path)}. Gentlesmith writes only regular files and will not write through or replace a link; to manage it, replace the link with the file it points to (or point the target at that file) and check again.`;
+    const file = link?.resolved ?? path;
+    let info;
+    try { info = await lstat(file); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { bytes: undefined };
+      throw error;
     }
     if (!info.isFile()) return "The destination exists but is not a regular file.";
-    return await readFile(path);
+    return { bytes: await readFile(file), ...(link ? { link } : {}) };
   } catch (error) {
     return inspectionRefusal(path, error);
   }
