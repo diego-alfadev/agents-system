@@ -25,7 +25,7 @@ import { prepareOwnershipPreflight, revalidateOwnershipPreflight, type Ownership
 import { inspectFilesystemIdentity, primaryFilesystemResourceKey, revalidateFilesystemIdentity, type FilesystemIdentityInput } from "../src/adapters/node-filesystem-identity";
 import { assertDestinationLinkUnchanged, resolveDestinationLink, type DestinationLink } from "../src/adapters/destination-link";
 import { createGentleAiVersionObserver } from "../src/adapters/gentle-ai-version-observer";
-import { createLocalManagerOwnershipEvidenceProviders } from "../src/adapters/local-manager-ownership-evidence";
+import { createLocalManagerOwnershipEvidenceProviders, scopeManagerEvidenceToWrite } from "../src/adapters/local-manager-ownership-evidence";
 import { SUPPORTED_GENTLE_AI_VERSIONS } from "../src/domain/gentle-ai-compatibility";
 import { type OwnershipClaim, type OwnershipEvidenceBatch, type OwnershipEvidenceDiagnostic, type OwnershipSourceSnapshot } from "../src/domain/ownership";
 
@@ -1415,8 +1415,9 @@ async function profileV1UndoAuthority(resources: ProfileV1UndoResources) {
   const identityFor = createCommandIdentityFactory();
   const identity = await inspectFilesystemIdentity(identityFor(resources.destination.path));
   const link = resources.originalIntent.destinationLink;
+  const carriers = canonicalLocalManagerCarriers(identityFor, link && { path: link.path, resolved: resources.destination.path });
   const managers = createLocalManagerOwnershipEvidenceProviders({
-    home: process.env.HOME ?? homedir(), carriers: canonicalLocalManagerCarriers(identityFor, link && { path: link.path, resolved: resources.destination.path }),
+    home: process.env.HOME ?? homedir(), carriers,
     gentleAiVersionObserver: createGentleAiVersionObserver({ path: process.env.PATH ?? "", cwd: process.cwd() }),
     supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, synapticCarrierInputs: [identityFor(resources.destination.path)],
     observedAt: "1970-01-01T00:00:00.000Z",
@@ -1433,6 +1434,9 @@ async function profileV1UndoAuthority(resources: ProfileV1UndoResources) {
     { identityInput: identityFor(resources.destination.path), claim: { claimId: "undo:own-splice-inverse", ownerId: "gentlesmith", resourceId: "pending", ancestorResourceIds: [], mode: "managed-region", regionId: "gentlesmith:document" } },
   ] }, ports);
   if (!preflight.prepared) throw new Error(`Profile v1 undo ownership blocked: ${preflight.diagnostics.filter(d => d.severity === "block").map(d => d.code).join(", ")}`);
+  const evidence = scopeManagerEvidenceToWrite(preflight.prepared.evidence,
+    await Promise.all([resources.target.path, resources.destination.path].map(path => inspectFilesystemIdentity(identityFor(path)))),
+    await Promise.all(carriers.map(({ identityInput }) => inspectFilesystemIdentity(identityInput))));
   // Prove the selected forward change from its verified backup and current exact
   // applied bytes. Its inverse restores foreign bytes; it is not whole-file authority.
   const final = Buffer.from(resources.originalIntent.finalContent);
@@ -1441,7 +1445,7 @@ async function profileV1UndoAuthority(resources: ProfileV1UndoResources) {
   const span = own[0]!;
   const block = final.subarray(span.range.utf8Start, span.range.utf8End);
   const proof = proveWriteFootprint({ phase: "preview", identity, source: resources.destinationBefore.bytes,
-    final, evidence: preflight.prepared.evidence, intent: { kind: "own-managed-splice",
+    final, evidence, intent: { kind: "own-managed-splice",
       placement: spec.mode === "prepend" ? "prepend" : "append", block } });
   let forwardProof: unknown = proof.status === "allow" ? proof.proof : undefined;
   if (proof.status !== "allow") {
@@ -1449,13 +1453,13 @@ async function profileV1UndoAuthority(resources: ProfileV1UndoResources) {
     // footprint may stand in, otherwise the original refusal is reported.
     const adopted = inspectManagedRegionBytes(resources.destinationBefore.bytes).spans.some(own => own.owner === "gentlesmith")
       ? undefined
-      : proveAdoptionFootprint({ identity, source: resources.destinationBefore.bytes, final, block, evidence: preflight.prepared.evidence });
+      : proveAdoptionFootprint({ identity, source: resources.destinationBefore.bytes, final, block, evidence });
     if (adopted?.status !== "allow") throw new Error(`Profile v1 inverse footprint blocked: ${proof.reason}`);
     forwardProof = adopted.proofs;
   }
   const destinationPrepared = { ...preflight.prepared, identitySnapshots: [identity] };
   const authority = { kind: "exact-own-transaction-inverse", forwardProof,
-    evidence: preflight.prepared.evidence.map(({ observedAt, ...batch }) => batch) };
+    evidence: evidence.map(({ observedAt, ...batch }) => batch) };
   return { hash: createHash("sha256").update(JSON.stringify(authority)).digest("hex"),
     displayPaths: { bindingPath: preflight.prepared.identitySnapshots[0]!.canonicalPath, destinationPath: identity.canonicalPath },
     validateDestination: async () => {
@@ -1631,8 +1635,9 @@ async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec,
     || registration.resource.dev !== target.dev || registration.resource.ino !== target.ino) throw new Error("Target registration/source mismatch.");
   const identityFor = createCommandIdentityFactory();
   const identities = await Promise.all([installed.path, destination.path].map(path => inspectFilesystemIdentity(identityFor(path))));
+  const carriers = canonicalLocalManagerCarriers(identityFor, link);
   const [gentleAi, synaptic] = createLocalManagerOwnershipEvidenceProviders({
-    home: process.env.HOME ?? homedir(), carriers: canonicalLocalManagerCarriers(identityFor, link),
+    home: process.env.HOME ?? homedir(), carriers,
     gentleAiVersionObserver: createGentleAiVersionObserver({path: process.env.PATH ?? "", cwd: process.cwd()}),
     supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, synapticCarrierInputs: [identityFor(destination.path)],
     observedAt: "1970-01-01T00:00:00.000Z",
@@ -1657,6 +1662,10 @@ async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec,
   const recheck = await revalidateOwnershipPreflight(preflight.prepared, ports);
   if (!recheck.valid) throw new Error("Profile v1 ownership evidence drifted.");
   const destinationIdentity = identities[1]!;
+  // Another agent's instruction file is not this write's resource: binding its evidence made
+  // applying one target invalidate every pending preview of the others.
+  const evidence = scopeManagerEvidenceToWrite(preflight.prepared.evidence, identities,
+    await Promise.all(carriers.map(({ identityInput }) => inspectFilesystemIdentity(identityInput))));
   if (destinationIdentity.exists !== destination.exists || (destination.exists
     && destinationIdentity.inodeKey !== `inode:${destination.dev}:${destination.ino}`)) throw new Error("Destination source identity mismatch.");
   let footprint: unknown;
@@ -1664,13 +1673,13 @@ async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec,
     // The selected-byte confirmation is the span planned from the reviewed bytes;
     // its digest is inside the proofs, so the confirmed preview hash binds it.
     const adopted = proveAdoptionFootprint({ identity: destinationIdentity, source: destination.bytes,
-      final: Buffer.from(plan.finalContent), block: Buffer.from(plan.block), evidence: preflight.prepared.evidence,
+      final: Buffer.from(plan.finalContent), block: Buffer.from(plan.block), evidence,
       selectedByteConfirmationSha256: plan.adoption.selectedSha256 });
     if (adopted.status !== "allow") throw new Error(`Profile v1 write footprint blocked: ${adopted.reason}`);
     footprint = adopted.proofs;
   } else {
     const splice = proveWriteFootprint({phase: "preview", identity: destinationIdentity, source: destination.bytes,
-      final: Buffer.from(plan.finalContent), evidence: preflight.prepared.evidence,
+      final: Buffer.from(plan.finalContent), evidence,
       intent: {kind: "own-managed-splice", placement: candidate.mode === "prepend" ? "prepend" : "append", block: Buffer.from(plan.block)} });
     if (splice.status !== "allow") throw new Error(`Profile v1 write footprint blocked: ${splice.reason}`);
     footprint = splice.proof;
@@ -1688,7 +1697,9 @@ async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec,
   const authority = { version: 1, registration, identities, ancestorIdentities, splice: footprint,
     binding: {kind: "registered-profile-scalar", canonicalPath: registration.resource.canonicalPath,
       sourceSha256: registration.resource.sha256, finalSha256: createHash("sha256").update(binding).digest("hex")},
-    evidence: preflight.prepared.evidence.map(({observedAt, ...batch}) => batch) };
+    // Another agent's instruction file is not this write's resource: binding its evidence made
+    // applying one target invalidate every pending preview of the others.
+    evidence: evidence.map(({observedAt, ...batch}) => batch) };
   // The binding and its local source evidence change under our control. Freeze
   // only manager evidence and destination identity for the later write boundary.
   const managerPorts = { ...ports, evidenceProviders: ports.evidenceProviders.slice(0, 2) };
