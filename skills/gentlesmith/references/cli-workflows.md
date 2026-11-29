@@ -45,7 +45,7 @@ Before any target write, run `GS guide --check --json` (add `--target <id>` for 
 | `GS guide --check [--target <id>] --json` | Read-only case check for each target; returns the exact next command and what it writes. No TTY needed. |
 | `GS guide --profile <manifest.yaml> --target <installed-name>` | TTY-only review/apply/undo; saving the review is a separate opt-in. Not an agent subprocess interface. |
 
-`init` and target setup mutate runtime state and are separate from discovery. Do not silently bootstrap, adopt a target, or default to Codex. Distinguish an agent kind used for import/render from the installed target name used for deployment. Current supported deployment modes are `managed-block` and `prepend`; unsupported OpenCode/per-fragment modes remain inspection/proposal-only, not permission for native-file edits.
+`init` and target setup mutate runtime state and are separate from discovery. Do not silently bootstrap, adopt a target, or default to Codex. Distinguish an agent kind used for import/render from the installed target name used for deployment. Current supported deployment modes are `managed-block` and `prepend`; unsupported OpenCode `opencode.json`/per-fragment modes remain inspection/proposal-only, not permission for native-file edits. OpenCode's global `~/.config/opencode/AGENTS.md` is the `prepend` target `opencode-agents`.
 
 ### Create, reuse or derive
 

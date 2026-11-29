@@ -346,10 +346,10 @@ describe("gentlesmith guide --check", () => {
     withFixture(APRIL, { install: false }, async s => {
       const report = s.check();
       expect(report.targets.map(target => [target.target, target.case])).toEqual([
-        ["claude", "hand-written"], ["codex", "empty"], ["opencode", "refused"],
+        ["claude", "hand-written"], ["codex", "empty"], ["opencode-agents", "empty"], ["opencode", "refused"],
       ]);
       expect(report.targets[0]!.next.command).toBe("gentlesmith target add 'claude'");
-      expect(report.targets[2]!.reason).toContain("opencode-agent");
+      expect(report.targets[3]!.reason).toContain("opencode-agent");
     }));
 
   test("human output names the case, why, the exact next command and what it changes", () =>

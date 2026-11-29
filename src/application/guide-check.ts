@@ -30,7 +30,7 @@ export function managedSyncState(status: TargetStatus | undefined): "in-sync" | 
   return status?.syncState === "in-sync" || status?.syncState === "drifted" ? status.syncState : undefined;
 }
 
-const DEFAULT_TEMPLATES = ["claude", "codex", "opencode"];
+const DEFAULT_TEMPLATES = ["claude", "codex", "opencode", "opencode-agents"];
 const NOTHING: GuideNext = { command: null, writes: "nothing" };
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 

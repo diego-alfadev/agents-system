@@ -1477,6 +1477,7 @@ function profileV1UndoScope(resources: ProfileV1UndoResources): TargetSpec {
     gemini: [join(home, ".gemini", "GEMINI.md"), join(home, ".gemini", "AGENTS.md"), join(process.cwd(), "GEMINI.md")],
     antigravity: [join(home, ".gemini", "GEMINI.md")],
     agents: [join(home, "AGENTS.md"), join(process.cwd(), "AGENTS.md")],
+    opencode: [join(home, ".config", "opencode", "AGENTS.md")],
   };
   // Directory aliases may name the same workspace. Do not resolve the leaf:
   // a recognized filename symlink must not authorize an unrelated destination.
