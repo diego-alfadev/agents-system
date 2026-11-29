@@ -59,7 +59,7 @@ async function publicPayload(root: string) {
   const directories = new Set(["bin/", "src/", "fragments/", "presets/"]);
   const explicit = new Set([
     "profiles/blank.yaml", "profiles/jarvis.yaml", "profiles/surgical.yaml",
-    ...["agents", "antigravity", "claude", "codex", "cursor", "opencode"].map(name => `targets/${name}.yaml`),
+    ...["agents", "antigravity", "claude", "codex", "cursor", "opencode", "opencode-agents"].map(name => `targets/${name}.yaml`),
     "README.md", "PROFILE_V1.md", "SETUP.md", "DEMO.md", "GENTLE_AI_CONTRACT.md", "GENTLE_AI_VALUE_PROPOSITION.md", "ROADMAP.md",
     "skills/gentlesmith/SKILL.md", "skills/gentlesmith/references/cli-workflows.md",
   ]);
