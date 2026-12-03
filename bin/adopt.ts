@@ -6,7 +6,7 @@ import { resolveRuntimePaths, resolveUserPath } from "./runtime";
 import { resolveDestinationLink } from "../src/adapters/destination-link";
 import {
   adoptionEditHint, buildAdoptionDraft, checkAdoptionTarget, describeUnmanagedSegments, planAdoptionSpan,
-  planLegacyRegionAdoption, writeAdoptionDraft, type AdoptionSpan, type LegacyRegionAdoption,
+  planLegacyRegionAdoption, removeAdoptionDraft, writeAdoptionDraft, type AdoptionSpan, type LegacyRegionAdoption,
 } from "../src/application/adopt-existing";
 import { readStableImportSource, type ImportSourceSnapshot } from "../src/adapters/import-source-file";
 import { recordOwnRegionSourceRead } from "../src/adapters/file-ownership-audit";
@@ -74,7 +74,7 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
   // The digest suffix lets a re-adopt after the adopted bytes changed write a fresh
   // draft without touching one an earlier transaction may reference.
   const outDir = resolveUserPath(options.out ?? join(paths.runtimeHome, "drafts", `adopted-${name}-${adoptedSha256.slice(0, 12)}`));
-  const { manifestPath: manifest, reused } = await writeAdoptionDraft(outDir, draft);
+  const { manifestPath: manifest, reused, createdParent } = await writeAdoptionDraft(outDir, draft);
 
   let report: PreviewReport & { previewHash: string };
   try {
@@ -90,7 +90,7 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
     // A reused draft predates this run and an earlier preview may reference it.
     if (reused) throw new Error(`Adoption preview blocked; the existing draft was kept and nothing was written. ${detail}`);
     // The draft directory was created by this run and nothing else references it yet.
-    await rm(outDir, { recursive: true, force: true });
+    await removeAdoptionDraft(outDir, createdParent);
     throw new Error(`Adoption preview blocked; the draft was removed and nothing was written. ${detail}`);
   }
 
@@ -104,7 +104,7 @@ export async function runAdopt(args: string[], deps: AdoptDependencies): Promise
       // The receipt binds the preview hash, so it can only follow the preview; without it the saved
       // preview must not stay applicable. Apply re-reads that record, so removing it fails apply closed.
       if (report.previewPath) await rm(report.previewPath, { force: true });
-      if (!reused) await rm(outDir, { recursive: true, force: true });
+      if (!reused) await removeAdoptionDraft(outDir, createdParent);
       throw new Error(`Adoption audit receipt could not be written; the preview was removed${reused ? " and the existing draft was kept" : " with the draft"}, and the destination was not changed. ${error instanceof Error ? error.message : String(error)}`);
     }
   };

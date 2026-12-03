@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { stringify as stringifyYAML } from "yaml";
 import {
@@ -334,8 +334,18 @@ export function adoptionEditHint(input: { directory: string; manifest: string; t
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
-export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): Promise<{ manifestPath: string; reused: boolean }> {
-  await mkdir(dirname(outDir), { recursive: true });
+/** Removes a draft this run created, then each now-empty parent directory it created. */
+export async function removeAdoptionDraft(outDir: string, createdParent?: string): Promise<void> {
+  await rm(outDir, { recursive: true, force: true });
+  if (!createdParent) return;
+  for (let directory = dirname(outDir); ; directory = dirname(directory)) {
+    try { await rmdir(directory); } catch { return; }
+    if (directory === createdParent) return;
+  }
+}
+
+export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): Promise<{ manifestPath: string; reused: boolean; createdParent?: string }> {
+  const createdParent = await mkdir(dirname(outDir), { recursive: true });
   const manifestPath = join(outDir, DRAFT_MANIFEST);
   try { await mkdir(outDir, { mode: 0o700 }); }
   catch (error) {
@@ -351,10 +361,10 @@ export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): 
     await writeFile(manifestPath, draft.manifest, { flag: "wx", mode: 0o600 });
   } catch (error) {
     // The exclusive mkdir above proves this run created outDir, so removing it is safe.
-    await rm(outDir, { recursive: true, force: true });
+    await removeAdoptionDraft(outDir, createdParent);
     throw error;
   }
-  return { manifestPath, reused: false };
+  return { manifestPath, reused: false, ...(createdParent ? { createdParent } : {}) };
 }
 
 const DRAFT_MANIFEST = "gentlesmith.profile.yaml";

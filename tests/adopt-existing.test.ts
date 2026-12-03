@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { renderManagedMarkdown } from "../src/adapters/markdown-managed-block";
 import { createTargetDefinition } from "../src/application/target-registration";
-import { AdoptionRefusal, buildAdoptionDraft, planAdoptionSpan, writeAdoptionDraft } from "../src/application/adopt-existing";
+import { AdoptionRefusal, buildAdoptionDraft, planAdoptionSpan, removeAdoptionDraft, writeAdoptionDraft } from "../src/application/adopt-existing";
 import { containsGentleAiMarkerLiteral } from "../src/domain/managed-regions";
 import { loadProfileManifest, parseProfileManifest } from "../src/domain/profile";
 import { buildResourceGraph } from "../src/domain/resource-graph";
@@ -160,10 +160,25 @@ describe("adoption draft", () => {
     try {
       const draft = buildAdoptionDraft({ adopted: Buffer.from("Text\n\n## Two\n\nBody\n"), profileName: "p", targetName: "claude" });
       draft.files[1]!.ref = "sections/missing-subdir/02-two.md";
-      await expect(writeAdoptionDraft(join(root, "draft"), draft)).rejects.toThrow("ENOENT");
+      await expect(writeAdoptionDraft(join(root, "new", "parents", "draft"), draft)).rejects.toThrow("ENOENT");
       expect(await readdir(root)).toEqual([]);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+
+  test("removing a refused draft also removes the parents this run created", async () => {
+    const root = await mkdtemp(join(tmpdir(), "adopt-draft-"));
+    try {
+      await mkdir(join(root, "kept"));
+      const draft = buildAdoptionDraft({ adopted: Buffer.from("Safe\n"), profileName: "p", targetName: "claude" });
+      const outDir = join(root, "kept", "new", "draft");
+      const written = await writeAdoptionDraft(outDir, draft);
+      await removeAdoptionDraft(outDir, written.createdParent);
+      expect(await readdir(root)).toEqual(["kept"]);
+      expect(await readdir(join(root, "kept"))).toEqual([]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+
 
   test("the verbatim renderer rejects gentle-ai marker literals instead of emitting them", async () => {
     const root = await mkdtemp(join(tmpdir(), "adopt-draft-"));
