@@ -77,6 +77,17 @@ describe("import override CLI contract", () => {
     await safe.unchanged();
   });
 
+  test("prints the override token for a source made only of managed blocks", async () => {
+    const f = await fixture();
+    const content = "<!-- gentle-ai-overlay:gentlesmith -->\nManaged.\n<!-- /gentle-ai-overlay:gentlesmith -->\n";
+    await writeFile(f.source, content);
+    const sha = createHash("sha256").update(content).digest("hex");
+    const result = f.run(f.importArgs);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain("Refusing to import generated agent output");
+    expect(result.stderr.toString()).toContain(`--ownership-override import-source:${sha.slice(0, 16)}@${sha}`);
+  });
+
   test("sync and apply reject import-only authority flags before runtime mutation", async () => {
     const f = await fixture();
     for (const command of ["sync", "apply"]) {
