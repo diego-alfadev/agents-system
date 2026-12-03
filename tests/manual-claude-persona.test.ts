@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -61,6 +61,8 @@ describe("draft-independent manual Claude persona retirement", () => {
       expect(applied.applied).toBe(true);
       expect(await readFile(f.sourcePath)).toEqual(expected);
       expect(await readFile(applied.backupPath!)).toEqual(source);
+      expect((await stat(applied.backupPath!)).mode & 0o077).toBe(0);
+      expect((await stat(join(applied.backupPath!, "..", "transaction.json"))).mode & 0o077).toBe(0);
       const receipt = JSON.parse(await readFile(join(applied.backupPath!, "..", "transaction.json"), "utf8"));
       expect(receipt.manualMarkedPersonaSha256).toBe(preview.selectedSha256);
       expect(await retireManualClaudePersona(confirm)).toMatchObject({ applied: false, changed: false });
