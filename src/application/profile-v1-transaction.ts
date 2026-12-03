@@ -958,6 +958,12 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
 }
 
 async function publishPreviewBytes(path: string, bytes: Buffer, mismatchMessage: string): Promise<void> {
+  // A repeat of a reviewed preview must not need a new inode or free space.
+  const existing = await snapshotRegular(path, true);
+  if (existing.exists) {
+    if (!existing.bytes.equals(bytes)) throw new Error(mismatchMessage);
+    return;
+  }
   const temporary = join(dirname(path), `.preview-${randomUUID()}.tmp`);
   try {
     // Publish only complete, flushed bytes. A hard link is create-only: unlike
