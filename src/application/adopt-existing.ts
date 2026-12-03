@@ -123,8 +123,9 @@ export function planAdoptionSpan(source: Uint8Array): AdoptionSpan {
   }
   // Before foreign regions the splice re-inserts "\n\n"; keeping one original newline
   // outside the region makes the result differ from the source by the marker lines only.
-  const keepsSeparator = spans.length > 0 && prefix.length >= 2 && prefix[prefix.length - 1] === 0x0a && prefix[prefix.length - 2] === 0x0a;
-  const adopted = Buffer.from(keepsSeparator ? prefix.subarray(0, prefix.length - 1) : prefix);
+  const text = prefix.toString("utf8");
+  const separator = spans.length === 0 ? 0 : text.endsWith("\r\n\r\n") ? 2 : text.endsWith("\n\n") ? 1 : 0;
+  const adopted = Buffer.from(prefix.subarray(0, prefix.length - separator));
   return { deleteStart: 0, deleteEnd: prefixEnd, adopted, remainder: Buffer.from(bytes.subarray(prefixEnd)),
     adoptedSha256: sha256(adopted), selectedSha256: sha256(prefix) };
 }

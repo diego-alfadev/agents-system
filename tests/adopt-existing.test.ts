@@ -80,6 +80,14 @@ describe("adoption span planning", () => {
     expect(span.selectedSha256).toBe(sha256(prefix));
   });
 
+  test("moves a CRLF blank-line separator outside the adopted block", () => {
+    const prefix = "Hand rules.\r\n\r\n";
+    const span = planAdoptionSpan(Buffer.from(prefix + FOREIGN));
+    expect(span.deleteEnd).toBe(Buffer.byteLength(prefix));
+    expect(span.adopted.toString()).toBe("Hand rules.\r\n");
+    expect(span.selectedSha256).toBe(sha256(prefix));
+  });
+
   test.each([
     ["split unmanaged content", `Intro\n\n${FOREIGN}\nHand-written tail\n`, "split-unmanaged"],
     ["an existing Gentlesmith region", "<!-- gentle-ai-overlay:gentlesmith -->\nx\n<!-- /gentle-ai-overlay:gentlesmith -->\nmore\n", "gentlesmith-region-present"],
