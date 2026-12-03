@@ -528,6 +528,13 @@ describe("harness assessment", () => {
         status: "failed",
         appliedChanges: false,
       });
+
+      const incomplete = await writeFailedAssessmentBundle(join(root, "incomplete"), {
+        intent, scan, prompt, engine: "codex", error: "missing sections",
+        partialProposal: { engine: "codex", content: "## Executive assessment", activity: [], metrics: { durationMs: 1 } },
+        incompleteProposal: true,
+      });
+      expect(await readFile(incomplete.files.proposal, "utf8")).toStartWith("# Incomplete assessment proposal\n");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

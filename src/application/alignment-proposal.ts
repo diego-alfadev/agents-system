@@ -128,6 +128,7 @@ export async function createAlignmentProposal(
         partialProposal: error instanceof IncompleteAssessmentProposalError
           ? error.proposal
           : undefined,
+        incompleteProposal: error instanceof IncompleteAssessmentProposalError,
       }),
     );
     throw new AlignmentProposalError(

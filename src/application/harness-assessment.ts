@@ -89,6 +89,7 @@ export interface FailedAssessmentInput {
   model?: string;
   error: string;
   partialProposal?: AgentProposal;
+  incompleteProposal?: boolean;
 }
 
 export async function runHarnessAssessment(
@@ -542,7 +543,7 @@ export async function writeFailedAssessmentBundle(
   await writeFile(files.prompt, input.prompt + "\n", "utf8");
   const proposalContent = input.partialProposal?.content
     ? [
-        "# Invalid assessment proposal",
+        input.incompleteProposal ? "# Incomplete assessment proposal" : "# Invalid assessment proposal",
         "",
         input.partialProposal.content,
         "",

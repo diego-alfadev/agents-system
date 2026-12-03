@@ -13,6 +13,7 @@ import {
 } from "../src/application/coach-cleanup";
 import {
   AssessmentProposalError,
+  IncompleteAssessmentProposalError,
   buildHarnessAssessmentPrompt,
   runHarnessAssessment,
   writeAssessmentBundle,
@@ -456,6 +457,7 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
         partialProposal: error instanceof AssessmentProposalError
           ? error.proposal
           : undefined,
+        incompleteProposal: error instanceof IncompleteAssessmentProposalError,
       });
     } catch (saveError) {
       const saveMessage = saveError instanceof Error ? saveError.message : String(saveError);
