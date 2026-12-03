@@ -443,18 +443,24 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const bundle = await writeFailedAssessmentBundle(outDir, {
-      intent,
-      scan,
-      environmentEvidence,
-      prompt,
-      engine: engineId,
-      model: options.model,
-      error: message,
-      partialProposal: error instanceof AssessmentProposalError
-        ? error.proposal
-        : undefined,
-    });
+    let bundle;
+    try {
+      bundle = await writeFailedAssessmentBundle(outDir, {
+        intent,
+        scan,
+        environmentEvidence,
+        prompt,
+        engine: engineId,
+        model: options.model,
+        error: message,
+        partialProposal: error instanceof AssessmentProposalError
+          ? error.proposal
+          : undefined,
+      });
+    } catch (saveError) {
+      const saveMessage = saveError instanceof Error ? saveError.message : String(saveError);
+      throw new Error(`${message}\nAssessment attempt could not be saved: ${saveMessage}`);
+    }
     throw new Error(`${message}\nAssessment attempt saved to ${bundle.directory}`);
   }
   const bundle = await writeAssessmentBundle(outDir, result);

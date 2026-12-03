@@ -199,6 +199,46 @@ describe("coach assessment CLI", () => {
     }
   });
 
+  test("surfaces the engine diagnostic when the failed attempt cannot be saved", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-assess-engine-failure-"));
+    const sourceBundle = join(root, "failed");
+    const occupied = join(root, "occupied");
+    const fakeBin = join(root, "bin");
+
+    try {
+      await mkdir(sourceBundle, { recursive: true });
+      await mkdir(occupied, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await Bun.write(join(sourceBundle, "assessment-context.json"), JSON.stringify({
+        intent: { believedCurrentState: "Copied", desiredState: "Portable", boundaries: [], includeProfileSuggestions: false },
+        scan: {
+          cwd: root, homeDir: root, candidates: [], capabilities: [], warnings: [],
+          nextAction: { kind: "browse-manual", command: "gentlesmith browse", note: "Choose manually." },
+        },
+      }));
+      const fakeGemini = join(fakeBin, "gemini");
+      await Bun.write(fakeGemini, "#!/bin/sh\nprintf '  \\n' >&2\nprintf 'Quota exhausted for this account\\n'\nexit 1\n");
+      await chmod(fakeGemini, 0o755);
+
+      const result = Bun.spawnSync({
+        cmd: [
+          "bun", "run", join(import.meta.dir, "..", "bin", "distribute.ts"),
+          "coach", "assess", "--from", sourceBundle, "--engine", "gemini", "--model", "gemini-test",
+          "--out", occupied,
+        ],
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr.toString()).toContain("Quota exhausted for this account");
+      expect(result.stderr.toString()).toContain("could not be saved");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("preserves generated output when strict assessment validation fails", async () => {
     const root = await mkdtemp(join(tmpdir(), "gentlesmith-assess-invalid-"));
     const home = join(root, "home");
