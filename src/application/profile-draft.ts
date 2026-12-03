@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, open, readFile, realpath, rename, rm, rmdir } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
 import { parse as parseYAML, stringify as stringifyYAML } from "yaml";
 import { renderManagedMarkdown } from "../adapters/markdown-managed-block";
@@ -201,6 +201,7 @@ export async function createProfileDraftFromAssessment(
     });
   }
   if (!input.dryRun) {
+    await reclaimStaleReservation(input.outDir);
     if (existsSync(input.outDir)) throw new Error(`Refusing to overwrite existing draft directory: ${input.outDir}`);
     await assertNoSymlinkedOutputAncestors(input.outDir);
     await mkdir(dirname(input.outDir), { recursive: true });
@@ -348,6 +349,7 @@ async function createSynthesizedProfileDraft(
   const manifestPath = join(input.outDir, "gentlesmith.profile.yaml");
   const previews = targets.map((target) => ({ target, path: join(input.outDir, "previews", `${target}.md`) }));
   if (!input.dryRun) {
+    await reclaimStaleReservation(input.outDir);
     if (existsSync(input.outDir)) throw new Error(`Refusing to overwrite existing draft directory: ${input.outDir}`);
     await assertNoSymlinkedOutputAncestors(input.outDir);
     await mkdir(dirname(input.outDir), { recursive: true });
@@ -487,13 +489,54 @@ async function buildMigrationPreviewPlans(
 
 // POSIX rename silently replaces an empty destination directory, so the
 // destination is reserved with an exclusive mkdir before the staged tree replaces it.
+// A sibling marker naming the reserving pid lets a retry tell its own crashed
+// reservation from an empty directory someone else created or still holds.
 export async function publishStagedDirectory(stageDir: string, destination: string): Promise<void> {
-  await mkdir(destination);
+  await reclaimStaleReservation(destination);
+  const marker = reservationMarker(destination);
+  await writeFile(marker, `${process.pid}\n`, { flag: "wx" });
   try {
-    await rename(stageDir, destination);
+    await mkdir(destination);
+    try {
+      await rename(stageDir, destination);
+    } catch (error) {
+      await rmdir(destination).catch(() => undefined);
+      throw error;
+    }
+  } finally {
+    await rm(marker, { force: true });
+  }
+}
+
+function reservationMarker(destination: string): string {
+  return join(dirname(destination), `.${basename(destination)}.gentlesmith-reservation`);
+}
+
+// rmdir never removes a populated directory, so a stale marker left after a completed
+// rename only clears the marker and the caller's existing-directory refusal still applies.
+export async function reclaimStaleReservation(destination: string): Promise<void> {
+  const marker = reservationMarker(destination);
+  let holder: string;
+  try {
+    holder = await readFile(marker, "utf8");
   } catch (error) {
-    await rmdir(destination).catch(() => undefined);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
+  }
+  if (isRunningProcess(Number.parseInt(holder, 10))) return;
+  await rmdir(destination).catch((error: NodeJS.ErrnoException) => {
+    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code ?? "")) throw error;
+  });
+  await rm(marker, { force: true });
+}
+
+function isRunningProcess(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 

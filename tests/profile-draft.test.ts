@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadProfileManifest } from "../src/domain/profile";
@@ -83,6 +83,51 @@ describe("assessment profile drafts", () => {
         candidatePath: draft.manifestPath,
       });
       expect(comparison.status).toBe("candidate-has-gaps");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a retry reclaims the empty reservation left by a draft that died before publishing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-stale-reservation-"));
+    const outDir = join(root, "draft");
+    const marker = join(root, ".draft.gentlesmith-reservation");
+    const create = () => createProfileDraftFromAssessment({
+      assessmentDir: frontierFixture, profileName: "unused", draftName: "jarvis-frontier", outDir,
+      runtimeHome: join(root, "absent-runtime"), packageRoot: join(root, "absent-package"),
+    });
+    try {
+      const exited = Bun.spawn(["true"]);
+      await exited.exited;
+      await mkdir(outDir);
+      await writeFile(marker, `${exited.pid}\n`);
+
+      await create();
+
+      expect(existsSync(join(outDir, "gentlesmith.profile.yaml"))).toBe(true);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an empty destination reserved by a live process or by nobody is never reclaimed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-live-reservation-"));
+    const create = (outDir: string) => createProfileDraftFromAssessment({
+      assessmentDir: frontierFixture, profileName: "unused", draftName: "jarvis-frontier", outDir,
+      runtimeHome: join(root, "absent-runtime"), packageRoot: join(root, "absent-package"),
+    });
+    try {
+      const held = join(root, "held");
+      await mkdir(held);
+      await writeFile(join(root, ".held.gentlesmith-reservation"), `${process.pid}\n`);
+      await expect(create(held)).rejects.toThrow("Refusing to overwrite");
+      expect(await readdir(held)).toEqual([]);
+
+      const foreign = join(root, "foreign");
+      await mkdir(foreign);
+      await expect(create(foreign)).rejects.toThrow("Refusing to overwrite");
+      expect(await readdir(foreign)).toEqual([]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
