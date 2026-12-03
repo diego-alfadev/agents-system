@@ -81,3 +81,14 @@ describe("coach engine CLI", () => {
     }
   });
 });
+
+test("an unknown coach command suggests directly runnable commands", () => {
+  const result = Bun.spawnSync({
+    cmd: ["bun", "run", join(import.meta.dir, "..", "bin", "distribute.ts"), "coach", "cleaup"],
+    stdout: "pipe", stderr: "pipe",
+  });
+  expect(result.exitCode).not.toBe(0);
+  for (const command of ["cleanup", "assess", "draft", "migrate", "retire-persona", "rollback"]) {
+    expect(result.stderr.toString()).toContain(`\`gentlesmith coach ${command}\``);
+  }
+});

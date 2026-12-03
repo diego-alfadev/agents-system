@@ -124,7 +124,8 @@ export async function runCoach(args = process.argv.slice(3)): Promise<void> {
   }
 
   throw new Error(
-    `Unknown coach command: ${subcommand}. Try cleanup, assess, draft, migrate, retire-persona, or rollback.`,
+    `Unknown coach command: ${subcommand}. Try \`gentlesmith coach cleanup\`, \`gentlesmith coach assess\`, \`gentlesmith coach draft\`, `
+      + "`gentlesmith coach migrate`, `gentlesmith coach retire-persona`, or `gentlesmith coach rollback`.",
   );
 }
 
