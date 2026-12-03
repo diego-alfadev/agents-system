@@ -178,6 +178,22 @@ describe("coach assessment CLI", () => {
       expect(await readFile(join(retryBundle, "agent-proposal.md"), "utf8")).toContain("Retry succeeded.");
       const context = JSON.parse(await readFile(join(retryBundle, "assessment-context.json"), "utf8"));
       expect(context.intent.desiredState).toBe("Portable setup");
+
+      const conflicting = Bun.spawnSync({
+        cmd: [
+          "bun", "run", join(import.meta.dir, "..", "bin", "distribute.ts"),
+          "coach", "assess", "--from", sourceBundle, "--engine", "gemini", "--model", "gemini-test",
+          "--goal", "A different goal", "--boundary", "Tighter boundary",
+          "--out", join(root, "conflicting"),
+        ],
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(conflicting.exitCode).not.toBe(0);
+      expect(conflicting.stderr.toString()).toContain("--from reuses the saved intent");
+      expect(conflicting.stderr.toString()).toContain("--goal");
+      expect(conflicting.stderr.toString()).toContain("--boundary");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

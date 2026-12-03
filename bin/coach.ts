@@ -410,6 +410,13 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
   const selection = await resolveConfiguredSelection(args, { allowOnboarding: process.stdin.isTTY });
   const engineId = selection.engine;
   const sourceBundle = readFlag(args, "--from");
+  if (sourceBundle) {
+    const conflicting = ["--current", "--goal", "--boundary", "--profiles", "--no-profiles"]
+      .filter((flag) => args.includes(flag));
+    if (conflicting.length > 0) {
+      throw new Error(`--from reuses the saved intent; remove ${conflicting.join(", ")} or run a fresh assessment.`);
+    }
+  }
   const assessmentInput = sourceBundle
     ? await loadAssessmentContext(sourceBundle)
     : await collectFreshAssessmentInput(args);
