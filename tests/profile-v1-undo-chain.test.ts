@@ -289,6 +289,20 @@ test("three nested undos C, B, A propagate undoneSince in order", async () => {
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
+test("a nested undo receipt on the chain is verified, not trusted from the successor's preview", async () => {
+  const s = await fixture();
+  try {
+    const c = s.apply(await s.bundle(s.root, "gamma", "Rule C\n"));
+    s.undo(c);
+    s.undo(s.b);
+    const receipt = join(s.completed(c), "undo.applied.json");
+    await writeFile(receipt, Buffer.concat([await readFile(receipt), Buffer.from(" ")]));
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain(c);
+    expect(sha256(await readFile(s.target))).toBe(sha256(s.afterA.target));
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
 test("a later undo that started but never finished refuses with an incomplete-undo message", async () => {
   const s = await fixture();
   try {
