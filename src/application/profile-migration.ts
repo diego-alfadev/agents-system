@@ -1654,9 +1654,11 @@ export async function rollbackProfileMigration(
       transaction.status === "rolling-back" &&
       sha256(current) === transaction.beforeSha256
     ) {
-      transaction.status = "rolled-back";
-      transaction.rolledBackAt ??= new Date().toISOString();
-      await atomicWriteJson(transactionPath, transaction);
+      if (input.apply) {
+        transaction.status = "rolled-back";
+        transaction.rolledBackAt ??= new Date().toISOString();
+        await atomicWriteJson(transactionPath, transaction);
+      }
       return {
         transactionId: input.transactionId,
         target: transaction.target,

@@ -67,8 +67,17 @@ describe("draft-independent manual Claude persona retirement", () => {
       expect(receipt.manualMarkedPersonaSha256).toBe(preview.selectedSha256);
       expect(await retireManualClaudePersona(confirm)).toMatchObject({ applied: false, changed: false });
       expect(await readdir(join(f.runtimeHome, "backups", "profile-migrations"))).toHaveLength(1);
+      const transactionPath = join(applied.backupPath!, "..", "transaction.json");
+      const interrupted = await readFile(transactionPath, "utf8");
+      await Bun.write(transactionPath, JSON.stringify({ ...JSON.parse(interrupted), status: "rolling-back" }, null, 2) + "\n");
+      await Bun.write(f.sourcePath, source);
+      const rollingBack = await readFile(transactionPath, "utf8");
+      await rollbackProfileMigration({ transactionId: applied.transactionId!, runtimeHome: f.runtimeHome,
+        homeDir: f.homeDir, apply: false });
+      expect(await readFile(transactionPath, "utf8")).toBe(rollingBack);
       await rollbackProfileMigration({ transactionId: applied.transactionId!, runtimeHome: f.runtimeHome,
         homeDir: f.homeDir, apply: true });
+      expect(JSON.parse(await readFile(transactionPath, "utf8")).status).toBe("rolled-back");
       expect(await readFile(f.sourcePath)).toEqual(source);
     } finally { await rm(f.root, { recursive: true, force: true }); }
   });
