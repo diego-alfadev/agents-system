@@ -258,7 +258,8 @@ export function buildAdoptionDraft(input: { adopted: Buffer; profileName: string
   const files: AdoptionDraft["files"] = [];
   for (const range of ranges) {
     const label = range.fragment ?? range.heading;
-    const base = label === undefined ? "preamble" : slugify(label) || "section";
+    // Bounded so the ordinal-prefixed filename stays well under the 255-byte component limit.
+    const base = label === undefined ? "preamble" : slugify(label).slice(0, 64).replace(/-+$/, "") || "section";
     const count = used.get(base) ?? 0;
     used.set(base, count + 1);
     const name = count === 0 ? base : `${base}-${count + 1}`;

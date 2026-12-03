@@ -178,7 +178,10 @@ describe("adoption draft", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-
+  test("bounds section filenames for very long headings", () => {
+    const draft = buildAdoptionDraft({ adopted: Buffer.from(`## ${"word ".repeat(60)}\n\nBody\n`), profileName: "p", targetName: "claude" });
+    for (const { ref } of draft.files) expect(Buffer.byteLength(ref.split("/").pop()!)).toBeLessThanOrEqual(100);
+  });
 
   test("the verbatim renderer rejects gentle-ai marker literals instead of emitting them", async () => {
     const root = await mkdtemp(join(tmpdir(), "adopt-draft-"));
