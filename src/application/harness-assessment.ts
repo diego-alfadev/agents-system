@@ -297,13 +297,17 @@ export function validateStructuredAssessment(
   return warnings;
 }
 
+// A sentence ends at terminal punctuation followed by whitespace, so the dot in
+// ".last-rendered" or "codex.md" never splits the preview name from its claim.
 function claimsRenderedPreviewIsLive(block: string): boolean {
-  if (!/\.last-rendered/i.test(block)) return false;
-  for (const match of block.matchAll(/\b(?:live|active|applied)\b/gi)) {
-    const clause = block.slice(0, match.index).split(/[.;:!?\n]|,\s*(?:but|while|whereas)\b/i).pop() ?? "";
-    if (!/\b(?:not|never|no)\b|n't\b/i.test(clause)) return true;
-  }
-  return false;
+  return block.split(/(?<=[.!?])\s+|[;\n]/).some((sentence) => {
+    if (!/\.last-rendered/i.test(sentence)) return false;
+    for (const match of sentence.matchAll(/\b(?:live|active|applied)\b/gi)) {
+      const clause = sentence.slice(0, match.index).split(/[.;:!?\n]|,\s*(?:but|while|whereas)\b/i).pop() ?? "";
+      if (!/\b(?:not|never|no)\b|n't\b/i.test(clause)) return true;
+    }
+    return false;
+  });
 }
 
 export function buildHarnessAssessmentPrompt(

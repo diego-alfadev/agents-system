@@ -455,6 +455,16 @@ describe("harness assessment", () => {
     );
   });
 
+  test.each([
+    "The live Codex configuration was verified directly. The `.last-rendered` preview was inspected separately.",
+    "The .last-rendered preview is cached. The live Codex configuration was verified separately.",
+    "The live configuration was inspected directly. The .last-rendered file is only a preview.",
+  ])("does not flag a live claim in a different sentence from the rendered preview: %s", (claim) => {
+    const structured = parseStructuredAssessment(completeProposal.replace("Confirmed.", claim), false);
+
+    expect(validateStructuredAssessment(structured)).toEqual([]);
+  });
+
   test("does not flag an explicit denial that a rendered preview is live state", () => {
     const structured = parseStructuredAssessment(
       completeProposal.replace(
