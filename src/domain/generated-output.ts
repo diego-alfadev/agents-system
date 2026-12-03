@@ -17,7 +17,7 @@ export function isGeneratedAgentOutput(raw: string): boolean {
 
 function withoutCode(raw: string): string {
   const source = raw.split("\n");
-  const lines = source.map((line) => line.replace(/(`+)[^`]*?\1/g, ""));
+  const lines = [...source];
   let open: { marker: string; line: number } | undefined;
   source.forEach((line, index) => {
     const marker = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
@@ -31,7 +31,56 @@ function withoutCode(raw: string): string {
     }
   });
   // An unclosed fence is not trusted to hide markers that follow it.
-  return lines.join("\n");
+  return withoutCodeSpans(lines.join("\n"));
+}
+
+/** CommonMark precedence: whichever of a code span or an HTML comment starts first wins.
+ * A span closes on a backtick run of the same length, may cross a line break but not a
+ * blank line, and is blanked except for its newlines so line-anchored markers keep lines. */
+function withoutCodeSpans(text: string): string {
+  let out = "";
+  let index = 0;
+  while (index < text.length) {
+    if (text.startsWith("<!--", index)) {
+      const end = text.indexOf("-->", index + 4);
+      if (end >= 0) {
+        out += text.slice(index, end + 3);
+        index = end + 3;
+        continue;
+      }
+    }
+    if (text[index] !== "`") {
+      out += text[index++];
+      continue;
+    }
+    let runEnd = index;
+    while (text[runEnd] === "`") runEnd++;
+    const close = closingRun(text, runEnd, runEnd - index);
+    if (close === undefined) {
+      out += text.slice(index, runEnd);
+      index = runEnd;
+      continue;
+    }
+    out += text.slice(index, close).replace(/[^\n]/g, "");
+    index = close;
+  }
+  return out;
+}
+
+function closingRun(text: string, from: number, length: number): number | undefined {
+  let cursor = from;
+  while (cursor < text.length) {
+    if (text[cursor] === "\n") {
+      const next = text.indexOf("\n", cursor + 1);
+      if (text.slice(cursor + 1, next < 0 ? text.length : next).trim() === "") return undefined;
+    }
+    if (text[cursor] !== "`") { cursor++; continue; }
+    let end = cursor;
+    while (text[end] === "`") end++;
+    if (end - cursor === length) return end;
+    cursor = end;
+  }
+  return undefined;
 }
 
 export type OwnRegionInteriorRefusal =
