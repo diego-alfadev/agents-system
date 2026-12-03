@@ -794,8 +794,19 @@ async function proveUndoBase(runtimeHome: string, name: string, hash: string, re
     const receiptFile = await snapshotRegular(join(tx, "undo.applied.json"), true);
     const startedFile = await snapshotRegular(join(tx, "undo.started"), true);
     if (!receiptFile.exists && !startedFile.exists) {
+      // Undo runs newest first, so name the newest still-applied transaction after this one.
+      let newest = laterHash;
+      try {
+        for (const seen = new Set([hash, laterHash]); ;) {
+          const after = (await readUndoEvidence(runtimeHome, name, newest)).a.registrationSha256;
+          const following = (later.get(after) ?? []).filter(candidate => !seen.has(candidate.hash));
+          if (following.length !== 1 || (await snapshotRegular(join(following[0]!.tx, "undo.applied.json"), true)).exists) break;
+          newest = following[0]!.hash;
+          seen.add(newest);
+        }
+      } catch { /* unverifiable successors keep the last verified one */ }
       throw new Error(`Profile v1 undo refused: later transaction ${laterHash} on target ${name} is still applied; `
-        + `undo it first: gentlesmith v1 undo ${name} --transaction ${laterHash}`);
+        + `undo newest first, starting with: gentlesmith v1 undo ${name} --transaction ${newest}`);
     }
     if (!receiptFile.exists) {
       throw new Error(`Profile v1 undo refused: later transaction ${laterHash} on target ${name} has an undo that started but never finished; `

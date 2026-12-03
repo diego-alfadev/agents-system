@@ -277,7 +277,7 @@ test("three nested undos C, B, A propagate undoneSince in order", async () => {
   try {
     const afterB = { destination: await readFile(s.destination), target: await readFile(s.target) };
     const c = s.apply(await s.bundle(s.root, "gamma", "Rule C\n"));
-    refused(s.undoPreview(s.a));
+    expect(refused(s.undoPreview(s.a))).toContain(`gentlesmith v1 undo codex --transaction ${c}`);
     expect(refused(s.undoPreview(s.b))).toContain(c);
     expect(transactions(s.undo(c))).toEqual([]);
     expect(await readFile(s.destination)).toEqual(afterB.destination);
