@@ -110,7 +110,10 @@ export function locateOwnRegionInterior(source: Uint8Array): OwnRegionInterior |
   if (!span) return { refusal: "no-gentlesmith-region", detail: "no Gentlesmith region" };
   const start = span.open.range.utf8End + 1;
   const end = span.close.range.utf8Start;
-  if (source[span.open.range.utf8End] !== 0x0a || end < start || (end > start && source[end - 1] !== 0x0a)) {
+  const openStart = span.open.range.utf8Start, closeEnd = span.close.range.utf8End;
+  const ownLines = (openStart === 0 || source[openStart - 1] === 0x0a)
+    && (closeEnd === source.length || source[closeEnd] === 0x0a || (source[closeEnd] === 0x0d && source[closeEnd + 1] === 0x0a));
+  if (!ownLines || source[span.open.range.utf8End] !== 0x0a || end < start || (end > start && source[end - 1] !== 0x0a)) {
     return { refusal: "region-layout", detail: "marker lines must each end or start a line" };
   }
   if (Buffer.from(source.subarray(start, end)).toString("utf8").trim().length === 0) {
