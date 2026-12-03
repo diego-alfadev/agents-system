@@ -266,8 +266,10 @@ export async function removeInstalledTarget(paths: RuntimePaths, name: string): 
   }
 }
 
+// Detection is read-only, so an unrelated malformed foreign marker must not hide an
+// intact Gentlesmith pair; splicing still refuses malformed documents.
 export function hasManagedBlock(content: string): boolean {
-  return inspectManagedRegions(content).classification === "gentlesmith-owned";
+  return inspectManagedRegions(content).spans.some(({ owner }) => owner === "gentlesmith");
 }
 
 export function stripManagedBlock(content: string): string {
