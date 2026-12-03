@@ -441,6 +441,17 @@ describe("harness assessment", () => {
     );
   });
 
+  test.each([
+    "The live Codex configuration comes from the `.last-rendered` preview.",
+    "`.last-rendered/codex.md` is the canonical live configuration.",
+  ])("flags affirmative rendered-preview live claims: %s", (claim) => {
+    const structured = parseStructuredAssessment(completeProposal.replace("Confirmed.", claim), false);
+
+    expect(validateStructuredAssessment(structured)).toContain(
+      "Confirmed state treats rendered-preview evidence as live. Rendered output does not prove target application.",
+    );
+  });
+
   test("does not flag an explicit denial that a rendered preview is live state", () => {
     const structured = parseStructuredAssessment(
       completeProposal.replace(
