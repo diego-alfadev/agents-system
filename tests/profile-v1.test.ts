@@ -66,6 +66,8 @@ describe("profile v1 manifest and artifacts", () => {
     expect(isGeneratedAgentOutput("Use ``<!-- gentle-ai-overlay:gentlesmith --> ` marker`` in docs.")).toBe(false);
     expect(isGeneratedAgentOutput("Quote `\nthe <!-- fragment: rules/safety.md (repo) --> line` across lines.")).toBe(false);
     expect(isGeneratedAgentOutput("A stray ` tick.\n\n<!-- fragment: rules/safety.md (repo) -->\n")).toBe(true);
+    expect(isGeneratedAgentOutput("An escaped \\` tick.\n<!-- fragment: rules/safety.md (repo) -->\nThen one ` tick.")).toBe(true);
+    expect(isGeneratedAgentOutput("An escaped \\\\`backslash <!-- fragment: rules/safety.md (repo) --> quote` here.")).toBe(false);
   });
 
   test("a backtick-quoted payload inside a real marker comment is still a marker", () => {

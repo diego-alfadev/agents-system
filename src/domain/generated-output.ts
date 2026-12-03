@@ -36,7 +36,8 @@ function withoutCode(raw: string): string {
 
 /** CommonMark precedence: whichever of a code span or an HTML comment starts first wins.
  * A span closes on a backtick run of the same length, may cross a line break but not a
- * blank line, and is blanked except for its newlines so line-anchored markers keep lines. */
+ * blank line, and is blanked except for its newlines so line-anchored markers keep lines.
+ * Outside a span a backslash-escaped backtick is literal and cannot open one. */
 function withoutCodeSpans(text: string): string {
   let out = "";
   let index = 0;
@@ -48,6 +49,11 @@ function withoutCodeSpans(text: string): string {
         index = end + 3;
         continue;
       }
+    }
+    if (text[index] === "\\" && (text[index + 1] === "`" || text[index + 1] === "\\")) {
+      out += text.slice(index, index + 2);
+      index += 2;
+      continue;
     }
     if (text[index] !== "`") {
       out += text[index++];
