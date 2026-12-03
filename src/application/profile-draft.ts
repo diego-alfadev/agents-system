@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, realpath, rename, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
 import { parse as parseYAML, stringify as stringifyYAML } from "yaml";
 import { renderManagedMarkdown } from "../adapters/markdown-managed-block";
@@ -253,7 +253,7 @@ export async function createProfileDraftFromAssessment(
         migrationPreviews,
         appliedChanges: false,
       });
-      await rename(writeDir, input.outDir);
+      await publishStagedDirectory(writeDir, input.outDir);
     } catch (error) {
       await rm(writeDir, { recursive: true, force: true });
       throw error;
@@ -373,7 +373,7 @@ async function createSynthesizedProfileDraft(
         previews: targets.map((target) => ({ target, path: `previews/${target}.md` })),
         migrationPreviews: [], appliedChanges: false,
       });
-      await rename(writeDir, input.outDir);
+      await publishStagedDirectory(writeDir, input.outDir);
     } catch (error) {
       await rm(writeDir, { recursive: true, force: true });
       throw error;
@@ -483,6 +483,18 @@ async function buildMigrationPreviewPlans(
     });
   }
   return plans;
+}
+
+// POSIX rename silently replaces an empty destination directory, so the
+// destination is reserved with an exclusive mkdir before the staged tree replaces it.
+export async function publishStagedDirectory(stageDir: string, destination: string): Promise<void> {
+  await mkdir(destination);
+  try {
+    await rename(stageDir, destination);
+  } catch (error) {
+    await rmdir(destination).catch(() => undefined);
+    throw error;
+  }
 }
 
 async function writeOwnershipMigrationPreviews(input: {
