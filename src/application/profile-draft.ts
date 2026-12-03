@@ -480,7 +480,8 @@ async function writeOwnershipMigrationPreviews(input: {
   homeDir: string;
 }): Promise<void> {
   if (input.previews.length === 0) return;
-  await mkdir(dirname(input.previews[0].path));
+  // Previews copy private text from owner-only live instruction files.
+  await mkdir(dirname(input.previews[0].path), { mode: 0o700 });
 
   for (const preview of input.previews) {
     const sourcePath = await resolveSafeLiveInstructionPath(input.homeDir, preview.sourcePath);
@@ -517,7 +518,7 @@ async function writeOwnershipMigrationPreviews(input: {
       ...(preserved ? ["", preserved] : []),
       "",
     ].join("\n");
-    const handle = await open(preview.path, "wx");
+    const handle = await open(preview.path, "wx", 0o600);
     try {
       await handle.writeFile(content, "utf8");
     } finally {

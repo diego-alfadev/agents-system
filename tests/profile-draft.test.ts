@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadProfileManifest } from "../src/domain/profile";
@@ -429,6 +429,10 @@ describe("assessment profile drafts", () => {
         },
       ]);
       expect(result.migrationPreviews.map((preview) => preview.target)).toEqual(["claude", "codex"]);
+      for (const target of ["claude", "codex"]) {
+        expect((await stat(join(outDir, "migration-previews", `${target}.md`))).mode & 0o077).toBe(0);
+      }
+      expect((await stat(join(outDir, "migration-previews"))).mode & 0o077).toBe(0);
       const claudeMigration = await readFile(join(outDir, "migration-previews", "claude.md"), "utf8");
       expect(claudeMigration).toContain("Be precise and challenge weak assumptions.");
       expect(claudeMigration).toContain("Keep SDD orchestration.");
