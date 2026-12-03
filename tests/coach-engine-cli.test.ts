@@ -56,6 +56,26 @@ describe("coach engine CLI", () => {
       expect(result.stdout.toString()).toContain("Read-only cleanup proposal from fake engine.");
       expect(result.stdout.toString()).toContain("Gentlesmith did not apply any changes.");
       expect(await readFile(sourcePath, "utf8")).toBe(source);
+
+      await mkdir(join(home, ".gentlesmith"), { recursive: true });
+      await Bun.write(join(home, ".gentlesmith", "engine.yaml"), "");
+      const withBrokenProfile = Bun.spawnSync({
+        cmd: [
+          "bun", "run", join(import.meta.dir, "..", "bin", "distribute.ts"),
+          "coach", "cleanup", "--engine", "opencode", "--model", "opencode/test-model",
+        ],
+        cwd: workspace,
+        env: {
+          ...process.env,
+          HOME: home,
+          GENTLESMITH_HOME: join(home, ".gentlesmith"),
+          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(withBrokenProfile.stderr.toString()).toBe("");
+      expect(withBrokenProfile.exitCode).toBe(0);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

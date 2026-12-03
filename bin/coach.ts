@@ -562,12 +562,15 @@ async function resolveConfiguredSelection(
     throw new Error(`Unknown engine: ${engineValue}. Use one of: codex, claude, gemini, opencode.`);
   }
   const paths = resolveRuntimePaths();
-  let profile = await loadEngineProfile(paths.engineProfileFile);
-  let selection = resolveGenerationSelection({
-    explicitEngine: engineValue && isEngineId(engineValue) ? engineValue : undefined,
-    explicitModel: readFlag(args, "--model"),
-    profile,
-  });
+  const explicitEngine = engineValue && isEngineId(engineValue) ? engineValue : undefined;
+  const explicitModel = readFlag(args, "--model");
+  let profile;
+  try {
+    profile = await loadEngineProfile(paths.engineProfileFile);
+  } catch (error) {
+    if (!explicitEngine || !explicitModel?.trim()) throw error;
+  }
+  let selection = resolveGenerationSelection({ explicitEngine, explicitModel, profile });
   if (!selection && options.allowOnboarding) {
     profile = await configureEngineProfile();
     selection = resolveGenerationSelection({ profile });
