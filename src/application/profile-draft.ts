@@ -184,11 +184,22 @@ export async function createProfileDraftFromAssessment(
     target,
     path: join(input.outDir, "previews", `${target}.md`),
   }));
-  const migrationPreviews = await buildMigrationPreviewPlans(
+  const plannedMigrationPreviews = await buildMigrationPreviewPlans(
     personaReview,
     context.scan.homeDir,
     input.outDir,
   );
+  const ambiguousTargets = new Set(plannedMigrationPreviews
+    .filter((plan, index) => plannedMigrationPreviews.findIndex(({ target }) => target === plan.target) !== index)
+    .map(({ target }) => target));
+  const migrationPreviews = plannedMigrationPreviews.filter(({ target }) => !ambiguousTargets.has(target));
+  for (const target of [...ambiguousTargets].sort()) {
+    migrationReadiness.push({
+      target,
+      status: "review",
+      reason: "Multiple live instruction files map to this target; no migration preview was generated.",
+    });
+  }
   if (!input.dryRun) {
     if (existsSync(input.outDir)) throw new Error(`Refusing to overwrite existing draft directory: ${input.outDir}`);
     await assertNoSymlinkedOutputAncestors(input.outDir);

@@ -556,6 +556,59 @@ describe("assessment profile drafts", () => {
     }
   });
 
+  test("skips the migration preview when two live files map to one target", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-profile-draft-ambiguous-"));
+    const runtimeHome = join(root, "runtime");
+    const packageRoot = join(root, "package");
+    const assessmentDir = join(root, "assessment");
+    const outDir = join(root, "draft");
+
+    try {
+      await mkdir(join(runtimeHome, "profiles"), { recursive: true });
+      await mkdir(join(packageRoot, "fragments", "rules"), { recursive: true });
+      await mkdir(join(root, ".claude"), { recursive: true });
+      await mkdir(assessmentDir, { recursive: true });
+      await Bun.write(join(runtimeHome, "profiles", "base.yaml"), "name: base\ninclude:\n  - rules/safety\n");
+      await Bun.write(join(packageRoot, "fragments", "rules", "safety.md"), "# Safety\n\nVerify first.\n");
+      const persona = "<!-- gentle-ai:persona -->\nSenior Architect, 15+ years experience, GDE & MVP.\n<!-- /gentle-ai:persona -->\n";
+      const ownership = (name: string, identity: string) => ({
+        path: join(root, ".claude", name), evidenceClass: "live-instruction", size: 10, sha256: name,
+        fileIdentity: identity, markers: [], fingerprints: ["gentleman-senior-architect"],
+        personaOwners: ["gentle-ai-gentleman"], hasPersonaConflict: false,
+      });
+      for (const name of ["CLAUDE.md", "AGENTS.md"]) await Bun.write(join(root, ".claude", name), persona);
+      await Bun.write(join(assessmentDir, "assessment-context.json"), JSON.stringify({
+        scan: {
+          cwd: root, homeDir: root, candidates: [],
+          capabilities: [{ id: "engram", kind: "mcp", target: "claude", sourcePath: "a", status: "detected" }],
+          warnings: [], nextAction: { kind: "browse-manual", command: "gentlesmith browse", note: "Choose manually." },
+        },
+        environmentEvidence: {
+          schemaVersion: 2,
+          instructionOwnership: [ownership("CLAUDE.md", "1:1"), ownership("AGENTS.md", "1:2")],
+          gentlesmith: { profiles: [], targets: [], renderedOutputs: [] },
+          gentleAi: { installedAgents: [] },
+          warnings: [],
+        },
+      }));
+
+      const result = await createProfileDraftFromAssessment({
+        assessmentDir, profileName: "base", draftName: "jarvis", outDir, runtimeHome, packageRoot,
+      });
+
+      expect(result.wroteFiles).toBe(true);
+      expect(result.migrationPreviews).toEqual([]);
+      expect(result.migrationReadiness).toContainEqual({
+        target: "claude",
+        status: "review",
+        reason: "Multiple live instruction files map to this target; no migration preview was generated.",
+      });
+      expect(existsSync(join(outDir, "migration-previews"))).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("exposes the safe draft flow through coach", async () => {
     const root = await mkdtemp(join(tmpdir(), "gentlesmith-profile-draft-cli-"));
     const runtimeHome = join(root, "runtime");
