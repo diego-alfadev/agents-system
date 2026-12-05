@@ -68,7 +68,16 @@ async function addTarget(templateName?: string): Promise<void> {
 
   const installed = await loadInstalledTarget(paths, templateName);
   if (installed) {
-    if (!await readTargetRegistration(paths.runtimeHome, templateName)) {
+    let registration;
+    try {
+      registration = await readTargetRegistration(paths.runtimeHome, templateName);
+    } catch (error) {
+      console.log(`Target already installed: ${templateName}`);
+      console.log(`Registration could not be verified: ${error instanceof Error ? error.message : String(error)}`);
+      console.log(`Review registration: ${targetRegistrationReviewCommand(paths, templateName)}`);
+      return;
+    }
+    if (!registration) {
       console.log(`Target already installed but not registered: ${templateName}`);
       console.log("Definition preserved; adoption requires explicit review.");
       console.log(`Review registration: ${targetRegistrationReviewCommand(paths, templateName)}`);

@@ -55,6 +55,8 @@ describe("legacy region planning", () => {
     ["a hand-written file", "# Notes\n", "no-gentlesmith-region"],
     ["an empty region", `${START}\n\n${END}\n`, "empty"],
     ["markers not on their own lines", `${START} inline ${END}\n`, "region-layout"],
+    ["text before the open marker", `Notes ${START}\nBody\n${END}\n`, "region-layout"],
+    ["text after the close marker", `${START}\nBody\n${END} trailing\n`, "region-layout"],
     ["a gentle-ai marker literal inside the region", `${START}\nSee <!-- gentle-ai:persona here\n${END}\n`, "foreign-marker-literal"],
   ])("refuses %s", (_label, source, code) => {
     expect(refusal(source)).toBe(code);

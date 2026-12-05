@@ -137,7 +137,10 @@ function portableId(raw: unknown, label: string): string {
 }
 
 function bodyText(raw: unknown, label: string): string {
-  const value = safeText(raw, label);
+  return `${safeText(raw, label)}\n`;
+}
+
+function rejectInlineSecrets(value: string, label: string): void {
   const assignments = value.matchAll(/\b[A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b["']?\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|([^\s,;]+))/gi);
   for (const match of assignments) {
     const candidate = match[1] ?? match[2] ?? match[3];
@@ -148,11 +151,11 @@ function bodyText(raw: unknown, label: string): string {
   if (/(?:\bsk-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~+\/-]{16,}|[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^@\s/]+@)/i.test(value)) {
     throw new Error(`${label} contains a secret-like literal`);
   }
-  return `${value}\n`;
 }
 
 function safeText(raw: unknown, label: string): string {
   const value = text(raw, label);
+  rejectInlineSecrets(value, label);
   for (const match of value.matchAll(/\b(?:the\s+)?(?:api[\s_-]?key|password|token|secret|credentials?)\s+(?:(?:is|are)(?:\s+set\s+to)?|equals?|must\s+be|should\s+be)\s+(?:"([^"]+)"|'([^']+)'|([^\n,;.]+))/gi)) {
     if (!SAFE_SECRET_REFERENCE.test((match[1] ?? match[2] ?? match[3]).trim())) throw new Error(`${label} contains an inline secret`);
   }

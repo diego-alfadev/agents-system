@@ -13,6 +13,7 @@ import {
 } from "../src/application/coach-cleanup";
 import {
   AssessmentProposalError,
+  IncompleteAssessmentProposalError,
   buildHarnessAssessmentPrompt,
   runHarnessAssessment,
   writeAssessmentBundle,
@@ -123,7 +124,8 @@ export async function runCoach(args = process.argv.slice(3)): Promise<void> {
   }
 
   throw new Error(
-    `Unknown coach command: ${subcommand}. Try cleanup, assess, draft, migrate, retire-persona, or rollback.`,
+    `Unknown coach command: ${subcommand}. Try \`gentlesmith coach cleanup\`, \`gentlesmith coach assess\`, \`gentlesmith coach draft\`, `
+      + "`gentlesmith coach migrate`, `gentlesmith coach retire-persona`, or `gentlesmith coach rollback`.",
   );
 }
 
@@ -410,6 +412,13 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
   const selection = await resolveConfiguredSelection(args, { allowOnboarding: process.stdin.isTTY });
   const engineId = selection.engine;
   const sourceBundle = readFlag(args, "--from");
+  if (sourceBundle) {
+    const conflicting = ["--current", "--goal", "--boundary", "--profiles", "--no-profiles"]
+      .filter((flag) => args.includes(flag));
+    if (conflicting.length > 0) {
+      throw new Error(`--from reuses the saved intent; remove ${conflicting.join(", ")} or run a fresh assessment.`);
+    }
+  }
   const assessmentInput = sourceBundle
     ? await loadAssessmentContext(sourceBundle)
     : await collectFreshAssessmentInput(args);
@@ -436,18 +445,25 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const bundle = await writeFailedAssessmentBundle(outDir, {
-      intent,
-      scan,
-      environmentEvidence,
-      prompt,
-      engine: engineId,
-      model: options.model,
-      error: message,
-      partialProposal: error instanceof AssessmentProposalError
-        ? error.proposal
-        : undefined,
-    });
+    let bundle;
+    try {
+      bundle = await writeFailedAssessmentBundle(outDir, {
+        intent,
+        scan,
+        environmentEvidence,
+        prompt,
+        engine: engineId,
+        model: options.model,
+        error: message,
+        partialProposal: error instanceof AssessmentProposalError
+          ? error.proposal
+          : undefined,
+        incompleteProposal: error instanceof IncompleteAssessmentProposalError,
+      });
+    } catch (saveError) {
+      const saveMessage = saveError instanceof Error ? saveError.message : String(saveError);
+      throw new Error(`${message}\nAssessment attempt could not be saved: ${saveMessage}`);
+    }
     throw new Error(`${message}\nAssessment attempt saved to ${bundle.directory}`);
   }
   const bundle = await writeAssessmentBundle(outDir, result);
@@ -549,12 +565,15 @@ async function resolveConfiguredSelection(
     throw new Error(`Unknown engine: ${engineValue}. Use one of: codex, claude, gemini, opencode.`);
   }
   const paths = resolveRuntimePaths();
-  let profile = await loadEngineProfile(paths.engineProfileFile);
-  let selection = resolveGenerationSelection({
-    explicitEngine: engineValue && isEngineId(engineValue) ? engineValue : undefined,
-    explicitModel: readFlag(args, "--model"),
-    profile,
-  });
+  const explicitEngine = engineValue && isEngineId(engineValue) ? engineValue : undefined;
+  const explicitModel = readFlag(args, "--model");
+  let profile;
+  try {
+    profile = await loadEngineProfile(paths.engineProfileFile);
+  } catch (error) {
+    if (!explicitEngine || !explicitModel?.trim()) throw error;
+  }
+  let selection = resolveGenerationSelection({ explicitEngine, explicitModel, profile });
   if (!selection && options.allowOnboarding) {
     profile = await configureEngineProfile();
     selection = resolveGenerationSelection({ profile });

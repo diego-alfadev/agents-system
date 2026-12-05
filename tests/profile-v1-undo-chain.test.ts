@@ -277,7 +277,7 @@ test("three nested undos C, B, A propagate undoneSince in order", async () => {
   try {
     const afterB = { destination: await readFile(s.destination), target: await readFile(s.target) };
     const c = s.apply(await s.bundle(s.root, "gamma", "Rule C\n"));
-    refused(s.undoPreview(s.a));
+    expect(refused(s.undoPreview(s.a))).toContain(`gentlesmith v1 undo codex --transaction ${c}`);
     expect(refused(s.undoPreview(s.b))).toContain(c);
     expect(transactions(s.undo(c))).toEqual([]);
     expect(await readFile(s.destination)).toEqual(afterB.destination);
@@ -286,6 +286,20 @@ test("three nested undos C, B, A propagate undoneSince in order", async () => {
     expect(transactions(s.undo(s.a))).toEqual([c, s.b]);
     expect(sha256(await readFile(s.destination))).toBe(sha256(s.destinationBefore));
     expect(sha256(await readFile(s.target))).toBe(sha256(s.targetBefore));
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("a nested undo receipt on the chain is verified, not trusted from the successor's preview", async () => {
+  const s = await fixture();
+  try {
+    const c = s.apply(await s.bundle(s.root, "gamma", "Rule C\n"));
+    s.undo(c);
+    s.undo(s.b);
+    const receipt = join(s.completed(c), "undo.applied.json");
+    await writeFile(receipt, Buffer.concat([await readFile(receipt), Buffer.from(" ")]));
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain(c);
+    expect(sha256(await readFile(s.target))).toBe(sha256(s.afterA.target));
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 

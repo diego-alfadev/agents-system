@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadProfileManifest } from "../src/domain/profile";
@@ -83,6 +83,51 @@ describe("assessment profile drafts", () => {
         candidatePath: draft.manifestPath,
       });
       expect(comparison.status).toBe("candidate-has-gaps");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a retry reclaims the empty reservation left by a draft that died before publishing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-stale-reservation-"));
+    const outDir = join(root, "draft");
+    const marker = join(root, ".draft.gentlesmith-reservation");
+    const create = () => createProfileDraftFromAssessment({
+      assessmentDir: frontierFixture, profileName: "unused", draftName: "jarvis-frontier", outDir,
+      runtimeHome: join(root, "absent-runtime"), packageRoot: join(root, "absent-package"),
+    });
+    try {
+      const exited = Bun.spawn(["true"]);
+      await exited.exited;
+      await mkdir(outDir);
+      await writeFile(marker, `${exited.pid}\n`);
+
+      await create();
+
+      expect(existsSync(join(outDir, "gentlesmith.profile.yaml"))).toBe(true);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an empty destination reserved by a live process or by nobody is never reclaimed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-live-reservation-"));
+    const create = (outDir: string) => createProfileDraftFromAssessment({
+      assessmentDir: frontierFixture, profileName: "unused", draftName: "jarvis-frontier", outDir,
+      runtimeHome: join(root, "absent-runtime"), packageRoot: join(root, "absent-package"),
+    });
+    try {
+      const held = join(root, "held");
+      await mkdir(held);
+      await writeFile(join(root, ".held.gentlesmith-reservation"), `${process.pid}\n`);
+      await expect(create(held)).rejects.toThrow("Refusing to overwrite");
+      expect(await readdir(held)).toEqual([]);
+
+      const foreign = join(root, "foreign");
+      await mkdir(foreign);
+      await expect(create(foreign)).rejects.toThrow("Refusing to overwrite");
+      expect(await readdir(foreign)).toEqual([]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -429,6 +474,10 @@ describe("assessment profile drafts", () => {
         },
       ]);
       expect(result.migrationPreviews.map((preview) => preview.target)).toEqual(["claude", "codex"]);
+      for (const target of ["claude", "codex"]) {
+        expect((await stat(join(outDir, "migration-previews", `${target}.md`))).mode & 0o077).toBe(0);
+      }
+      expect((await stat(join(outDir, "migration-previews"))).mode & 0o077).toBe(0);
       const claudeMigration = await readFile(join(outDir, "migration-previews", "claude.md"), "utf8");
       expect(claudeMigration).toContain("Be precise and challenge weak assumptions.");
       expect(claudeMigration).toContain("Keep SDD orchestration.");
@@ -547,6 +596,59 @@ describe("assessment profile drafts", () => {
       expect(result.wroteFiles).toBe(false);
       expect(result.draftSource).toBe("legacy-fallback");
       await expect(readFile(join(outDir, "gentlesmith.profile.yaml"), "utf8")).rejects.toThrow();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("skips the migration preview when two live files map to one target", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-profile-draft-ambiguous-"));
+    const runtimeHome = join(root, "runtime");
+    const packageRoot = join(root, "package");
+    const assessmentDir = join(root, "assessment");
+    const outDir = join(root, "draft");
+
+    try {
+      await mkdir(join(runtimeHome, "profiles"), { recursive: true });
+      await mkdir(join(packageRoot, "fragments", "rules"), { recursive: true });
+      await mkdir(join(root, ".claude"), { recursive: true });
+      await mkdir(assessmentDir, { recursive: true });
+      await Bun.write(join(runtimeHome, "profiles", "base.yaml"), "name: base\ninclude:\n  - rules/safety\n");
+      await Bun.write(join(packageRoot, "fragments", "rules", "safety.md"), "# Safety\n\nVerify first.\n");
+      const persona = "<!-- gentle-ai:persona -->\nSenior Architect, 15+ years experience, GDE & MVP.\n<!-- /gentle-ai:persona -->\n";
+      const ownership = (name: string, identity: string) => ({
+        path: join(root, ".claude", name), evidenceClass: "live-instruction", size: 10, sha256: name,
+        fileIdentity: identity, markers: [], fingerprints: ["gentleman-senior-architect"],
+        personaOwners: ["gentle-ai-gentleman"], hasPersonaConflict: false,
+      });
+      for (const name of ["CLAUDE.md", "AGENTS.md"]) await Bun.write(join(root, ".claude", name), persona);
+      await Bun.write(join(assessmentDir, "assessment-context.json"), JSON.stringify({
+        scan: {
+          cwd: root, homeDir: root, candidates: [],
+          capabilities: [{ id: "engram", kind: "mcp", target: "claude", sourcePath: "a", status: "detected" }],
+          warnings: [], nextAction: { kind: "browse-manual", command: "gentlesmith browse", note: "Choose manually." },
+        },
+        environmentEvidence: {
+          schemaVersion: 2,
+          instructionOwnership: [ownership("CLAUDE.md", "1:1"), ownership("AGENTS.md", "1:2")],
+          gentlesmith: { profiles: [], targets: [], renderedOutputs: [] },
+          gentleAi: { installedAgents: [] },
+          warnings: [],
+        },
+      }));
+
+      const result = await createProfileDraftFromAssessment({
+        assessmentDir, profileName: "base", draftName: "jarvis", outDir, runtimeHome, packageRoot,
+      });
+
+      expect(result.wroteFiles).toBe(true);
+      expect(result.migrationPreviews).toEqual([]);
+      expect(result.migrationReadiness).toContainEqual({
+        target: "claude",
+        status: "review",
+        reason: "Multiple live instruction files map to this target; no migration preview was generated.",
+      });
+      expect(existsSync(join(outDir, "migration-previews"))).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
