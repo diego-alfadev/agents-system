@@ -1,0 +1,1 @@
+{"schemaVersion":1,"provider":{"id":"gentle-ai","version":"2.1.6"},"observedAt":"2026-07-17T00:00:00.000Z","claims":[{"claimId":"codex-persona","resourceId":"carrier:codex-global","ancestorResourceIds":[],"mode":"whole-file"}],"sources":[{"path":"state/gentle-ai.json","sha256":"ga-hash","identityKey":"inode:1:10"}]}
