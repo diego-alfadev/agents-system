@@ -257,7 +257,7 @@ async function runEngineCommand(command: EngineCommand, options: GenerationOptio
     const [stdout, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
 
     if (exitCode !== 0) {
-      const detail = summarizeProcessError(stderr || stdout, exitCode);
+      const detail = summarizeProcessError(stderr.trim() ? stderr : stdout, exitCode);
       throw new Error(`${command.command} failed: ${detail}`);
     }
 
