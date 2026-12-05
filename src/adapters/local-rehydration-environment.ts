@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access } from "node:fs/promises";
+import { access, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import type { ProfileManifestV1 } from "../domain/profile";
 import type { RehydrationEnvironmentEvidence } from "../application/rehydration-plan";
@@ -41,7 +41,9 @@ export async function collectLocalRehydrationEnvironment(input: {
 async function executableOnPath(name: string, pathEnv: string): Promise<boolean> {
   for (const root of pathEnv.split(delimiter).filter(Boolean)) {
     try {
-      await access(join(root, name), constants.X_OK);
+      const candidate = join(root, name);
+      if (!(await stat(candidate)).isFile()) continue;
+      await access(candidate, constants.X_OK);
       return true;
     } catch {
       // Continue through PATH entries.
