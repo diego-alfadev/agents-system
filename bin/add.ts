@@ -110,7 +110,7 @@ export async function runAdd(args: string[]): Promise<void> {
   }
 
   await writeFile(profilePath, stringifyYAML(profile), "utf8");
-  console.log("Applied. Run `gentlesmith sync --apply` to render.");
+  console.log("Preset saved to the local legacy profile. Deployment in this beta requires a Profile v1 manifest, followed by `gentlesmith v1 preview` and its hash-bound nextAction for a managed-block/prepend target.");
 }
 
 export async function runPreset(args: string[]): Promise<void> {

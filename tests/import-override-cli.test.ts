@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { readStableImportSource } from "../src/adapters/import-source-file";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -75,6 +76,33 @@ describe("import override CLI contract", () => {
     expect(result.exitCode).not.toBe(0);
     expect(result.stderr.toString()).toContain("does not require one");
     await safe.unchanged();
+  });
+
+  test("prints the override token for a source made only of managed blocks", async () => {
+    const f = await fixture();
+    const content = "<!-- gentle-ai-overlay:gentlesmith -->\nManaged.\n<!-- /gentle-ai-overlay:gentlesmith -->\n";
+    await writeFile(f.source, content);
+    const sha = createHash("sha256").update(content).digest("hex");
+    const result = f.run(f.importArgs);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain("Refusing to import generated agent output");
+    expect(result.stderr.toString()).toContain(`--ownership-override import-source:${sha.slice(0, 16)}@${sha}`);
+  });
+
+  test("imports an unmanaged source through a symlink", async () => {
+    const f = await fixture(false);
+    const link = join(f.root, "linked-AGENTS.md");
+    await symlink(f.source, link);
+    const result = f.run(["import", "portable", "--source", link, "--out", f.out, "--dry-run", "--json"]);
+    expect([result.exitCode, result.stderr.toString()]).toEqual([0, ""]);
+  });
+
+  test("binds the source digest to file bytes, not lossy decoded text", async () => {
+    const f = await fixture(false);
+    const bytes = Buffer.concat([Buffer.from("## Rules\n\nLegacy "), Buffer.from([0x93]), Buffer.from("quote.\n")]);
+    await writeFile(f.source, bytes);
+    const { snapshot } = await readStableImportSource(f.source);
+    expect(snapshot.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
   });
 
   test("sync and apply reject import-only authority flags before runtime mutation", async () => {
