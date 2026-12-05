@@ -183,18 +183,76 @@ test("a legacy receipt without undoneAt keeps the undo hash stable when its mtim
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("corrupt unrelated completed transaction evidence does not block the undo chain", async () => {
+test("corrupt completed evidence that provably follows another record does not block the undo chain", async () => {
   const s = await fixture();
   try {
     const unrelated = "f".repeat(64);
-    const dir = join(s.runtime, "transactions", "profile-v1", "completed", `codex-${unrelated}`);
+    const dir = s.completed(unrelated);
     await mkdir(dir);
-    await writeFile(join(dir, "journal.json"), "{not json");
+    await writeFile(join(dir, "journal.json"), JSON.stringify({ targetName: "codex", previewHash: unrelated, registrationBeforeSha256: "0".repeat(64) }));
+    await writeFile(join(dir, "journal.sha256"), "tampered\n");
     expect(s.undo(s.b).warnings).toEqual([]);
     const preview = s.undo(s.a);
     expect(preview.undoneSince.map((entry: { transaction: string }) => entry.transaction)).toEqual([s.b]);
     expect(preview.warnings.join("\n")).toContain(dir);
     expect(sha256(await readFile(s.destination))).toBe(sha256(s.destinationBefore));
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("an unreadable completed journal refuses while the chain needs a step, since its record is unknown", async () => {
+  const s = await fixture();
+  try {
+    const unknown = "f".repeat(64);
+    await mkdir(s.completed(unknown));
+    await writeFile(join(s.completed(unknown), "journal.json"), "{not json");
+    s.undo(s.b);
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain(s.completed(s.b));
+    expect(message).toContain(s.completed(unknown));
+    expect(await readFile(s.destination)).toEqual(s.afterA.destination);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("a tampered twin of a verified successor refuses as ambiguous and names both directories", async () => {
+  const s = await fixture();
+  try {
+    s.undo(s.b);
+    const twin = "e".repeat(64);
+    await cp(s.completed(s.b), s.completed(twin), { recursive: true });
+    const journal = JSON.parse((await readFile(join(s.completed(twin), "journal.json"))).toString());
+    await writeFile(join(s.completed(twin), "journal.json"), JSON.stringify({ ...journal, previewHash: twin }));
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain(s.completed(s.b));
+    expect(message).toContain(s.completed(twin));
+    expect(await readFile(s.target)).toEqual(s.afterA.target);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("a completed directory without journal.json but with other evidence refuses; an empty one is ignored", async () => {
+  const s = await fixture();
+  try {
+    s.undo(s.b);
+    const empty = "d".repeat(64), partial = "c".repeat(64);
+    await mkdir(s.completed(empty));
+    const clean = ok(s.undoPreview(s.a));
+    expect(clean.warnings).toEqual([]);
+    await mkdir(s.completed(partial));
+    await writeFile(join(s.completed(partial), "applied.json"), "{}");
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain(s.completed(partial));
+    expect(message).not.toContain(s.completed(empty));
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("a replayed undo refuses when the receipt of a transaction it undid in between is tampered", async () => {
+  const s = await fixture();
+  try {
+    s.undo(s.b);
+    const preview = s.undo(s.a);
+    const receipt = join(s.completed(s.b), "undo.applied.json");
+    await writeFile(receipt, Buffer.concat([await readFile(receipt), Buffer.from(" ")]));
+    const message = refused(s.run(["v1", "undo", "codex", "--transaction", s.a, "--apply", "--expect-undo-sha", preview.undoHash, "--json"]));
+    expect(message).toContain(receipt);
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
@@ -219,7 +277,7 @@ test("three nested undos C, B, A propagate undoneSince in order", async () => {
   try {
     const afterB = { destination: await readFile(s.destination), target: await readFile(s.target) };
     const c = s.apply(await s.bundle(s.root, "gamma", "Rule C\n"));
-    refused(s.undoPreview(s.a));
+    expect(refused(s.undoPreview(s.a))).toContain(`gentlesmith v1 undo codex --transaction ${c}`);
     expect(refused(s.undoPreview(s.b))).toContain(c);
     expect(transactions(s.undo(c))).toEqual([]);
     expect(await readFile(s.destination)).toEqual(afterB.destination);
@@ -228,6 +286,20 @@ test("three nested undos C, B, A propagate undoneSince in order", async () => {
     expect(transactions(s.undo(s.a))).toEqual([c, s.b]);
     expect(sha256(await readFile(s.destination))).toBe(sha256(s.destinationBefore));
     expect(sha256(await readFile(s.target))).toBe(sha256(s.targetBefore));
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("a nested undo receipt on the chain is verified, not trusted from the successor's preview", async () => {
+  const s = await fixture();
+  try {
+    const c = s.apply(await s.bundle(s.root, "gamma", "Rule C\n"));
+    s.undo(c);
+    s.undo(s.b);
+    const receipt = join(s.completed(c), "undo.applied.json");
+    await writeFile(receipt, Buffer.concat([await readFile(receipt), Buffer.from(" ")]));
+    const message = refused(s.undoPreview(s.a));
+    expect(message).toContain(c);
+    expect(sha256(await readFile(s.target))).toBe(sha256(s.afterA.target));
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 

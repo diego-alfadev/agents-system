@@ -351,7 +351,7 @@ Not yet wired as the default:
 gentlesmith guide --check [--target <id>] [--json]   # read-only; no TTY needed
 ```
 
-The check reads the installed targets (or, when none are installed, the built-in `claude`, `codex` and `opencode` templates), their destination files, their registrations, the deployment status and the installed gentle-ai version. It writes nothing: no runtime state, no preview bookkeeping, no destination change. JSON output has a stable shape:
+The check reads the installed targets (or, when none are installed, the built-in `claude`, `codex`, `opencode` and `opencode-agents` templates), their destination files, their registrations, the deployment status and the installed gentle-ai version. It writes nothing: no runtime state, no preview bookkeeping, no destination change. JSON output has a stable shape:
 
 ```json
 { "schema": "gentlesmith.guide-check/v1",
@@ -364,7 +364,7 @@ The check reads the installed targets (or, when none are installed, the built-in
 | `empty` | Destination missing or whitespace-only. | `target add`, the registration review, `v1 preview` of a bound `.yaml` manifest, or `forge` when no manifest is bound. |
 | `hand-written` | Unmanaged text with no Gentlesmith region, optionally followed by well-formed gentle-ai regions (the same rule `adopt` uses). | `adopt --target <id>` once the target is installed and registered. |
 | `gentle-ai-only` | Only gentle-ai regions. | Same as `empty`; the gentle-ai regions stay untouched. |
-| `legacy-gentlesmith` | A Gentlesmith region (canonical or legacy `agents-system` markers) that no registered Profile v1 binding manages. | `null`: not yet supported. Leave the file as it is. |
+| `legacy-gentlesmith` | Earlier Gentlesmith output: one Gentlesmith region (canonical or legacy `agents-system` markers) that no registered Profile v1 binding manages. | `target add --from-existing <id>` when the target is not installed, the registration review when it is unregistered, otherwise `adopt --target <id>`. Unmanaged text outside every region is reported in `later` and left for a separate step. |
 | `managed-in-sync` / `managed-drifted` | A registered target bound to a Profile v1 manifest, as reported by `gentlesmith status`. | `status` (in sync) or `v1 preview` of the bound manifest (drifted). |
 | `refused` | A precise blocker: an installed gentle-ai that is not a verified supported release, or whose `~/.gentle-ai/state.json` is missing, unreadable or corrupt (the reason says which and names `gentle-ai sync`, or `gentle-ai install`, to rewrite it; Gentlesmith never runs them), a destination that cannot be inspected (the reason names the errno, such as `ELOOP` for a symlink loop or `EACCES`), hand-written text split around foreign regions, malformed markers, a literal gentle-ai marker in prose, a byte-order mark, non-UTF-8 bytes, or a disabled or unsupported-mode target. | `null`, or the one fixing command (for example `target enable`). |
 
@@ -378,6 +378,12 @@ gentlesmith v1 apply --profile .gentlesmith-v1-draft/gentlesmith.profile.yaml --
 ```
 
 Preview is read-only. The hash binds the manifest, referenced artifact bytes, installed target definition, destination bytes or absence, and intended output. Apply rechecks ownership and those inputs, then backs up the target and destination before atomically replacing each file. It revalidates source, target, and destination immediately before each rename and checks its writes afterward. This is **not** a two-file atomic filesystem operation or a filesystem compare-and-swap against non-cooperating writers: another process can still change a file between the final check and rename. Do not run other writers against these files concurrently.
+
+The ownership evidence a preview binds is scoped to the file it writes: its destination, its target definition and registration, the gentle-ai version and `~/.gentle-ai/state.json` that govern every carrier, and every evidence diagnostic without a path. Claims, file snapshots and diagnostics about *other* agents' instruction files (another gentle-ai carrier such as `~/.codex/AGENTS.md` when writing `~/.claude/CLAUDE.md`) are left out, so applying one target does not invalidate a pending preview of another. Blocking evidence anywhere still refuses, because preflight decides on the full evidence before it is narrowed, and the lock-time write boundary rechecks the full manager evidence.
+
+#### Symlinked destinations
+
+A destination that is a symbolic link (for example `~/.claude/CLAUDE.md` pointing into a dotfiles repository) is resolved once, at preview. The preview binds both the link (its path and link text) and the resolved file's identity and bytes; apply and undo write the resolved file in place with an atomic replace in its own directory and leave the link itself untouched. Apply and undo refuse, naming the link, when it no longer has the reviewed link text or no longer resolves to the bound file; a changed resolved file is ordinary destination drift. These links keep refusing with a precise reason, in preview and in `guide --check` alike: a dangling link, a link to something other than a regular file, a hard-linked resolved file (`nlink` not 1, since an in-place write would change every name), a chain with any hop or its final file outside the home directory, and a loop (`ELOOP`). `guide --check` classifies a usable link by the resolved file's bytes and names the link in its reason.
 
 If the second step fails, Gentlesmith independently attempts to compensate both resources. After a crash or incomplete compensation, it retains a sealed transaction journal and exact backups under `$GENTLESMITH_HOME/transactions/profile-v1/<target>/` and refuses another apply for that target. Inspect the files, then run `gentlesmith v1 recover --target <target> --apply`. Recovery verifies the journal/backup hashes and current regular-file identities, restores only resources still matching the transaction's intended bytes or their original bytes, and leaves third-party changes untouched. It retains evidence and fails if verification or any restoration fails; resolve those changes manually before retrying recovery. After recovery, preview again for a new hash.
 
@@ -399,7 +405,7 @@ Undo of a transaction is allowed only when both hold:
 - **Content:** the target YAML and destination hold exactly the bytes and mode that transaction left. Inode and timestamps are not compared, because every Gentlesmith write replaces the file. Profile sources are neither compared nor bound into the undo preview: undo restores from sealed backups and never reads them, so editing or deleting them after the apply (even between undo preview and `--apply`) does not block undo.
 - **Only Gentlesmith undos in between:** the target's registration record is the one the transaction left, or was reached from it only by completed `v1 undo` of later transactions on the same target, in reverse order.
 
-So after `A` then `B`, undo `B` first, then `A`. Undoing `A` while `B` is still applied is refused with the exact `v1 undo` command for `B`. A byte changed outside Gentlesmith in the destination or target, or an unknown registration record, is refused with the drifted path. When later transactions were undone in between, the undo preview lists them in `undoneSince` (`[{ transaction, undoneAt }]`) and the human output prints one warning line per transaction, before any `--apply`. Only the transaction hashes are sealed into the undo hash; `undoneAt` is display-only (older receipts without it fall back to the receipt file time), so it cannot force a re-preview. Only completed transactions on that chain are verified: unreadable or tampered evidence of an unrelated transaction is reported in `warnings` (one human `Warning:` line each) and does not block, while undo still refuses when the chain cannot be completed without such evidence.
+So after `A` then `B`, undo `B` first, then `A`. Undoing `A` while `B` is still applied is refused with the exact `v1 undo` command for `B`. A byte changed outside Gentlesmith in the destination or target, or an unknown registration record, is refused with the drifted path. When later transactions were undone in between, the undo preview lists them in `undoneSince` (`[{ transaction, undoneAt }]`) and the human output prints one warning line per transaction, before any `--apply`. Only the transaction hashes are sealed into the undo hash; `undoneAt` is display-only (older receipts without it fall back to the receipt file time), so it cannot force a re-preview. Only completed transactions on that chain are verified. Unreadable or tampered evidence whose `journal.json` still names a registration record the chain never passes through is reported in `warnings` (one human `Warning:` line each) and does not block. Evidence that could sit on the chain refuses undo and names its directory: its journal names a record the chain steps from (even when a verified transaction also followed that record, since the step is then ambiguous), or its record is unknown because `journal.json` is missing, unreadable, or has no valid `registrationBeforeSha256`. An empty completed directory was never a transaction and is ignored.
 
 The conflict-free JSON undo preview adds `nextActionJson` alongside the unchanged human-oriented `nextAction`. After consent, execute the returned JSON action verbatim. Successful JSON undo apply (including verified replay) returns `receiptPath` for the sealed undo receipt; read that path directly, without listing folders or guessing filenames. Preview-only commands do not return a completion receipt path.
 
@@ -434,13 +440,33 @@ Separator rules:
 Only one contiguous unmanaged span can be adopted: either the whole file, or text before well-formed foreign regions such as `<!-- gentle-ai:<id> -->` pairs (nested pairs included). Foreign regions stay byte-identical. `adopt` refuses and writes nothing when:
 
 - the hand-written text is split around foreign regions;
-- the file already contains a Gentlesmith region;
+- the file holds more than one Gentlesmith region (a single one is earlier output; see below);
 - the file is empty or whitespace-only, starts with a byte-order mark, or is not UTF-8;
 - markers are malformed;
 - the adopted text contains a literal `<!-- gentle-ai:` or `<!-- /gentle-ai:` string, which gentle-ai may delete on its next sync;
 - the ownership preflight blocks. In that case its own draft is removed.
 
 Once the region exists, previewing the adopted profile again plans no change. If the hand-written bytes change before apply, the preview and apply refuse and ask you to run `adopt` again; the changed bytes get a new default draft directory, and earlier drafts are left untouched. Running `adopt` again over unchanged bytes reuses that draft and previews it again (`draft.reused: true`), but only when the directory still holds exactly the files adopt would write for the same target and bytes; a draft you edited, or any other existing directory, is refused and left untouched, so pass a new `--out`. A reused draft is kept when the preview blocks.
+
+#### Adopt earlier Gentlesmith output
+
+A destination written by an older Gentlesmith holds one Gentlesmith region, usually followed by gentle-ai regions. Generated output is never a source, with one narrow exception: `adopt` may read the **interior of that single region** (the bytes after the open marker's line break, up to the close marker), because only Gentlesmith wrote it. Foreign regions and any text outside our region are never read as a source, and every other source of generated output (for example `import`) still requires the audited `--ownership-override`.
+
+```sh
+gentlesmith guide --check --target claude --json   # legacy-gentlesmith; next.command registers or adopts
+gentlesmith target add --from-existing             # installs and registers each built-in target whose destination already holds our region
+gentlesmith adopt --target claude --json           # draft from the region interior, then a v1 preview
+```
+
+- The draft has one artifact per `<!-- fragment: <name> -->` line, named after it, with that line kept inside the artifact (leading blank lines join the first one). Without fragment lines it falls back to the per-H2 split. The manifest records `adoption: { render: verbatim, sourceSha256, origin: gentlesmith-region }`; the digest is the interior's.
+- The preview is an ordinary own-region replacement (`changes[].action: replace-block`, with `bytes: unchanged` when the bytes are identical). Applying it rebinds the target to the draft and leaves the file byte-identical; the transaction only establishes management and its undo receipt. Undo returns the original bytes.
+- Regions written with the older `agents-system:start`/`agents-system:end` markers are adopted the same way, except that the own-region write emits only current markers: those two marker lines become `<!-- gentle-ai-overlay:gentlesmith -->` lines, the interior and all other bytes stay identical (`adoption.markersRewritten: true`), and undo restores the old markers.
+- Until the target is bound to the draft, preview and apply refuse if the region no longer holds the interior the draft was built from; run `adopt` again.
+- Each adopt that reaches a preview writes an audit receipt (`operation: own-region-source-read`) under `$GENTLESMITH_HOME/audit/ownership-overrides/`, next to the import override receipts, bound to the file and interior SHA-256 and the preview hash. The receipt records the read; consent is still the hash-bound apply.
+- Text outside every managed region (for example notes between our region and the first gentle-ai region) stays untouched and is reported in `adoption.unmanaged` and `laterSteps`; taking it over is a later, separate step.
+- It refuses and writes nothing for two Gentlesmith regions, malformed markers, a file with only foreign regions, an empty region, markers that do not sit on their own lines, or a literal gentle-ai marker inside the region.
+
+`target add --from-existing [<template>]` registers only `managed-block`/`prepend` built-in templates. Only a missing destination counts as holding no output: one that exists but cannot be read (for example `EACCES` or `ELOOP`) is listed with its path and errno, nothing is installed for it, and the command exits non-zero. The built-in `opencode` template deploys `opencode.json` in `opencode-agent` mode and is never registered this way. OpenCode's global rules file `~/.config/opencode/AGENTS.md` (loaded before every workspace `AGENTS.md`) has its own `prepend` template, `opencode-agents`: earlier output there is detected, and hand-written or legacy content is adopted, applied and undone like `claude` or `codex`.
 
 #### Change content after adopting
 
@@ -475,6 +501,7 @@ manual inspection. Identity drift is refused rather than overwritten.
 Undo recognizes a supported instruction filename in the same canonical directory,
 including directory aliases such as macOS `/var` and `/private/var`. It does not
 follow a filename symlink to grant recognition to an unrelated destination.
+For a symlinked destination, recognition uses the configured link path, not the file it resolved to.
 Recognition alone is not ownership or write authority: the existing exact
 transaction, registration, filesystem identity, content, and drift checks still
 apply before restoration.

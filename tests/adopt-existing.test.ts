@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { renderManagedMarkdown } from "../src/adapters/markdown-managed-block";
 import { createTargetDefinition } from "../src/application/target-registration";
-import { AdoptionRefusal, buildAdoptionDraft, planAdoptionSpan, writeAdoptionDraft } from "../src/application/adopt-existing";
+import { AdoptionRefusal, buildAdoptionDraft, planAdoptionSpan, removeAdoptionDraft, writeAdoptionDraft } from "../src/application/adopt-existing";
 import { containsGentleAiMarkerLiteral } from "../src/domain/managed-regions";
 import { loadProfileManifest, parseProfileManifest } from "../src/domain/profile";
 import { buildResourceGraph } from "../src/domain/resource-graph";
@@ -77,6 +77,14 @@ describe("adoption span planning", () => {
     expect(span.deleteEnd).toBe(Buffer.byteLength(prefix));
     expect(span.adopted.toString()).toBe(`${HAND_WRITTEN}\n`);
     expect(span.remainder.toString()).toBe(FOREIGN);
+    expect(span.selectedSha256).toBe(sha256(prefix));
+  });
+
+  test("moves a CRLF blank-line separator outside the adopted block", () => {
+    const prefix = "Hand rules.\r\n\r\n";
+    const span = planAdoptionSpan(Buffer.from(prefix + FOREIGN));
+    expect(span.deleteEnd).toBe(Buffer.byteLength(prefix));
+    expect(span.adopted.toString()).toBe("Hand rules.\r\n");
     expect(span.selectedSha256).toBe(sha256(prefix));
   });
 
@@ -152,9 +160,27 @@ describe("adoption draft", () => {
     try {
       const draft = buildAdoptionDraft({ adopted: Buffer.from("Text\n\n## Two\n\nBody\n"), profileName: "p", targetName: "claude" });
       draft.files[1]!.ref = "sections/missing-subdir/02-two.md";
-      await expect(writeAdoptionDraft(join(root, "draft"), draft)).rejects.toThrow("ENOENT");
+      await expect(writeAdoptionDraft(join(root, "new", "parents", "draft"), draft)).rejects.toThrow("ENOENT");
       expect(await readdir(root)).toEqual([]);
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  test("removing a refused draft also removes the parents this run created", async () => {
+    const root = await mkdtemp(join(tmpdir(), "adopt-draft-"));
+    try {
+      await mkdir(join(root, "kept"));
+      const draft = buildAdoptionDraft({ adopted: Buffer.from("Safe\n"), profileName: "p", targetName: "claude" });
+      const outDir = join(root, "kept", "new", "draft");
+      const written = await writeAdoptionDraft(outDir, draft);
+      await removeAdoptionDraft(outDir, written.createdParent);
+      expect(await readdir(root)).toEqual(["kept"]);
+      expect(await readdir(join(root, "kept"))).toEqual([]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  test("bounds section filenames for very long headings", () => {
+    const draft = buildAdoptionDraft({ adopted: Buffer.from(`## ${"word ".repeat(60)}\n\nBody\n`), profileName: "p", targetName: "claude" });
+    for (const { ref } of draft.files) expect(Buffer.byteLength(ref.split("/").pop()!)).toBeLessThanOrEqual(100);
   });
 
   test("the verbatim renderer rejects gentle-ai marker literals instead of emitting them", async () => {
@@ -266,7 +292,7 @@ describe("gentlesmith adopt", () => {
 
   test.each([
     ["split unmanaged content", `Intro\n\n${FOREIGN}\nHand-written tail\n`, "split around foreign managed regions"],
-    ["an existing Gentlesmith region", `${START}\nx\n${END}\n`, "already contains a Gentlesmith region"],
+    ["two Gentlesmith regions", `${START}\nx\n${END}\n${START}\ny\n${END}\n`, "more than one Gentlesmith region"],
     ["an empty file", "", "empty or whitespace-only"],
     ["malformed gentle-ai markers", "Intro\n<!-- gentle-ai:persona -->\nno close\n", "malformed managed-region markers"],
     ["a literal gentle-ai marker in prose", "Mention `<!-- gentle-ai:persona` in prose.\n", "literal gentle-ai marker"],

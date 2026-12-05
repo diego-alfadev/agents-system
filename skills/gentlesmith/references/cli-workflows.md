@@ -25,7 +25,7 @@ Before any target write, run `GS guide --check --json` (add `--target <id>` for 
 | `empty` | Destination missing or blank. | Fresh path: `target add`, `forge`, or `v1 preview` of the bound manifest, as `next.command` says. |
 | `hand-written` | Your own text, optionally followed by well-formed gentle-ai regions. | `adopt` (never a plain prepend, which would duplicate the text). |
 | `gentle-ai-only` | Only gentle-ai regions. | Fresh path; the gentle-ai regions stay untouched. |
-| `legacy-gentlesmith` | Earlier Gentlesmith output no registered Profile v1 binding manages. | Not yet supported. `next.command` is null; report it and stop. Do not delete or rewrite the region. |
+| `legacy-gentlesmith` | Earlier Gentlesmith output no registered Profile v1 binding manages. | `next.command`: `target add --from-existing <id>`, the registration review, or `adopt`. Report `later` (unmanaged text outside regions) as a separate step; never delete or rewrite the region by hand. |
 | `managed-in-sync` / `managed-drifted` | A registered v1 binding manages the region. | In sync: nothing to do. Drifted: preview the bound manifest and show the change. |
 | `refused` | A precise blocker (unsupported gentle-ai version, hand-written text split around foreign regions, malformed markers, disabled or unsupported target). | Report `reason`; run `next.command` only when one is given (for example `target enable`). Never work around it. |
 
@@ -40,11 +40,12 @@ Before any target write, run `GS guide --check --json` (add `--target <id>` for 
 | `GS v1 render --profile <manifest.yaml> --target <agent>` | Render profile instructions; not the final destination merge preview. |
 | `GS v1 preview --profile <manifest.yaml> --target <installed-name> --json` | Save preview bookkeeping, without changing binding or destination. |
 | `GS adopt --target <installed-name> [--out <new-directory>] --json` | For a destination that already holds hand-written instructions: write a verbatim draft (preamble plus one artifact per H2) and save a v1 preview that wraps those exact bytes in place. It does not change binding or destination. |
+| `GS target add --from-existing [<template>]` | Install and register each built-in `managed-block`/`prepend` target whose destination already holds a Gentlesmith region. It does not change the destination. A destination that exists but cannot be read is reported with its path and errno and exits non-zero; an unknown template name exits non-zero. |
 | `GS target adopt <installed-name>` | Register an existing target definition for profile-scalar edits only. It does not read or change the destination file; that is `GS adopt`. |
 | `GS guide --check [--target <id>] --json` | Read-only case check for each target; returns the exact next command and what it writes. No TTY needed. |
 | `GS guide --profile <manifest.yaml> --target <installed-name>` | TTY-only review/apply/undo; saving the review is a separate opt-in. Not an agent subprocess interface. |
 
-`init` and target setup mutate runtime state and are separate from discovery. Do not silently bootstrap, adopt a target, or default to Codex. Distinguish an agent kind used for import/render from the installed target name used for deployment. Current supported deployment modes are `managed-block` and `prepend`; unsupported OpenCode/per-fragment modes remain inspection/proposal-only, not permission for native-file edits.
+`init` and target setup mutate runtime state and are separate from discovery. Do not silently bootstrap, adopt a target, or default to Codex. Distinguish an agent kind used for import/render from the installed target name used for deployment. Current supported deployment modes are `managed-block` and `prepend`; unsupported OpenCode `opencode.json`/per-fragment modes remain inspection/proposal-only, not permission for native-file edits. OpenCode's global `~/.config/opencode/AGENTS.md` is the `prepend` target `opencode-agents`.
 
 ### Create, reuse or derive
 
@@ -54,7 +55,9 @@ For a new profile, use the current agent to prepare a small owned instruction so
 
 ### Adopt an existing hand-written file
 
-Prefer `adopt` over a plain v1 preview when the installed target's destination already holds hand-written instructions; a plain prepend would duplicate them. Its JSON returns `draft`, `adoption` (selected and adopted byte digests), `changes`, `conflicts`, `previewHash`, `previewPath`, `nextAction`, `nextActionJson` and `editThenPreview`. Re-running `adopt` over unchanged bytes is safe: it reuses the untouched draft (`draft.reused: true`) and previews again; an edited draft is refused and left as it is. Continue with the same bound apply and undo flow as any v1 preview. A refusal (split hand-written text around foreign regions, an existing Gentlesmith region, an empty file, malformed markers, a literal gentle-ai marker in the text, or blocked ownership) writes nothing. Report it; do not edit the file to work around it.
+Prefer `adopt` over a plain v1 preview when the installed target's destination already holds hand-written instructions; a plain prepend would duplicate them. Its JSON returns `draft`, `adoption` (selected and adopted byte digests), `changes`, `conflicts`, `previewHash`, `previewPath`, `nextAction`, `nextActionJson` and `editThenPreview`. Re-running `adopt` over unchanged bytes is safe: it reuses the untouched draft (`draft.reused: true`) and previews again; an edited draft is refused and left as it is. Continue with the same bound apply and undo flow as any v1 preview. A refusal (split hand-written text around foreign regions, two Gentlesmith regions, an empty file, malformed markers, a literal gentle-ai marker in the text, or blocked ownership) writes nothing. Report it; do not edit the file to work around it.
+
+On earlier Gentlesmith output (`legacy-gentlesmith`), `adopt` reads only the interior of the single Gentlesmith region, splits the draft at its `<!-- fragment: … -->` lines, and previews a `replace-block` that leaves the file byte-identical (agents-system markers become current markers, nothing else). It writes an audit receipt; `adoption.unmanaged` and `laterSteps` list text outside regions that stays untouched for a later step. Tell the user both. The edit-then-preview route below is the same. A target already bound to a registered Profile v1 manifest (`status` reports `in-sync` or `drifted`) is managed, not earlier output: `adopt` refuses it and writes nothing; use `status` and the edit-then-preview route instead.
 
 `adopt` only wraps the current bytes. If the user only wants the file under management, show the wrap preview and, on consent, run its `nextActionJson`. If the user wants to add or change a rule:
 

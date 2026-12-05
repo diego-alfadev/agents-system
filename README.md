@@ -29,7 +29,7 @@ The package includes [the Gentlesmith skill](skills/gentlesmith/SKILL.md) and it
 
 ## Quickstart
 
-Not sure where to start? Run `gentlesmith guide --check` (add `--target <id>` for one target, `--json` for agents). It is read-only and needs no terminal prompt. For each target it reports the case (`empty`, `hand-written`, `gentle-ai-only`, `legacy-gentlesmith`, `managed-in-sync`, `managed-drifted` or `refused`), why, the exact next command and what that command will change. Hand-written files lead to `gentlesmith adopt`; legacy Gentlesmith output is reported as not yet supported.
+Not sure where to start? Run `gentlesmith guide --check` (add `--target <id>` for one target, `--json` for agents). It is read-only and needs no terminal prompt. For each target it reports the case (`empty`, `hand-written`, `gentle-ai-only`, `legacy-gentlesmith`, `managed-in-sync`, `managed-drifted` or `refused`), why, the exact next command and what that command will change. Hand-written files lead to `gentlesmith adopt`; earlier Gentlesmith output leads to `gentlesmith target add --from-existing` (if the target is not installed) and then `gentlesmith adopt`, which takes over its region in place without changing the file's bytes.
 
 Already have an installed, enabled `managed-block`/`prepend` target and a Profile v1 manifest? Use `gentlesmith guide --profile <manifest.yaml> --target <installed-name>`. Clearly separated blocks show the literal instruction change, what stays and both affected files. Choose Cancel (default), Review changes or Apply; exact review reuses the same saved change. Saving the review and recording an unregistered configuration are separate opt-ins, not permission to apply. After applying, Finish is the default; Review undo offers the inverse change and a separate default-no confirmation. `--details` exposes raw evidence and hashes without changing authority. Unknown/binary evidence requires exact review; missing canonical file evidence blocks the guide. Cancellation retains only separately confirmed stages and authorized bookkeeping. Successful undo is reported separately from the restored profile's current status. No TTY means no writes; setup/import and agent behavior remain outside this guide. The explicit commands below remain available.
 
@@ -190,7 +190,7 @@ Use `gentlesmith --version --json` to identify the package actually executing: p
 ## Safety model
 
 - Profile v1 destination writes require the exact reviewed preview hash and explicit `--apply`; the separate coach migration has its own preview and rollback contract.
-- Profile v1 writes only its managed overlay marker on a supported target. OpenCode deployment is unsupported in this beta.
+- Profile v1 writes only its managed overlay marker on a supported target. OpenCode deployment through `opencode.json` is unsupported in this beta; its global rules file `~/.config/opencode/AGENTS.md` is a regular `prepend` target named `opencode-agents`.
 - Profile v1 preview leaves target/agent bytes unchanged and persists the exact plan under the selected runtime. Apply requires that persisted hash, explicit `--apply`, fresh registration and lock-time footprint/identity checks. It changes only the direct top-level `profile` scalar and its own managed region, preserving other bytes. Missing or stale registration requests explicit one-time adoption; it never auto-adopts. Completed transaction backups and exact replay receipts are retained under `transactions/profile-v1/completed/`.
 
 ## Core model
