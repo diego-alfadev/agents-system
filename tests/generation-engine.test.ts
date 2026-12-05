@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   generateAgentProposal,
+  probeGenerationEngine,
   type GenerationEngine,
 } from "../src/application/generation-engine";
 import { runCleanupCoach } from "../src/application/coach-cleanup";
@@ -81,6 +82,46 @@ describe("generation engine port", () => {
     });
     expect(prompts[0]).toContain("Act as a Gentlesmith profile architect.");
     expect(prompts[0]).toContain("Operate in read-only proposal mode.");
+  });
+
+  test("probes real model access with a tiny marker response", async () => {
+    const prompts: string[] = [];
+    const engine: GenerationEngine = {
+      id: "opencode",
+      label: "Fake OpenCode",
+      available: () => true,
+      generate: async (prompt) => {
+        prompts.push(prompt);
+        return { content: "GENTLESMITH_PROBE_OK" };
+      },
+    };
+
+    await expect(probeGenerationEngine(engine, { model: "test-model" })).resolves.toMatchObject({
+      engine: "opencode",
+      model: "test-model",
+      routable: true,
+    });
+    expect(prompts).toEqual(["Reply with exactly GENTLESMITH_PROBE_OK."]);
+  });
+
+  test("rejects unavailable or non-compliant model probes", async () => {
+    const unavailable: GenerationEngine = {
+      id: "claude",
+      label: "Fake Claude",
+      available: () => false,
+      generate: async () => ({ content: "unused" }),
+    };
+    const wrongModel: GenerationEngine = {
+      id: "codex",
+      label: "Fake Codex",
+      available: () => true,
+      generate: async () => ({ content: "hello" }),
+    };
+
+    await expect(probeGenerationEngine(unavailable, { model: "test" }))
+      .rejects.toThrow("not available on PATH");
+    await expect(probeGenerationEngine(wrongModel, { model: "test" }))
+      .rejects.toThrow("did not return the verification marker");
   });
 });
 
@@ -172,5 +213,27 @@ describe("CLI generation engine adapters", () => {
     });
     expect(JSON.stringify(parseEngineGeneration("opencode", output))).not.toContain("/secret");
     expect(JSON.stringify(parseEngineGeneration("opencode", output))).not.toContain("private chain");
+  });
+
+  test("surfaces OpenCode error events even when the CLI exits successfully", () => {
+    const output = JSON.stringify({
+      type: "error",
+      error: {
+        name: "APIError",
+        data: {
+          message: "No payment method configured.",
+          statusCode: 401,
+          responseBody: "private provider response",
+        },
+      },
+    });
+
+    expect(() => parseEngineGeneration("opencode", output))
+      .toThrow("OpenCode APIError (401): No payment method configured.");
+    try {
+      parseEngineGeneration("opencode", output);
+    } catch (error) {
+      expect(String(error)).not.toContain("private provider response");
+    }
   });
 });

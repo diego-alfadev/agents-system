@@ -4,6 +4,8 @@ export const ENGINE_POSTURES = ["quality", "balanced", "economical", "custom"] a
 
 export type EnginePosture = (typeof ENGINE_POSTURES)[number];
 export type EngineRisk = "standard" | "low-confidence";
+export type AssistedTask = "bounded-generation" | "harness-assessment";
+export type AssistedTaskReview = "standard" | "strong";
 
 export interface EngineProfile {
   engine: EngineId;
@@ -31,6 +33,44 @@ export function engineProfileSummary(profile: EngineProfile | undefined): string
     return `AI help: ${profile.posture} · review carefully`;
   }
   return `AI help: ${profile.posture} · ready`;
+}
+
+export function evaluateAssistedTaskRisk(
+  task: AssistedTask,
+  posture?: EnginePosture,
+): { task: AssistedTask; review: AssistedTaskReview; proposalOnly: boolean; notice: string } {
+  if (task === "bounded-generation") {
+    return {
+      task,
+      review: "standard",
+      proposalOnly: false,
+      notice: posture === "economical"
+        ? "AI generation: economical mode · review the result."
+        : "AI generation: review the result.",
+    };
+  }
+  if (posture === "quality") {
+    return {
+      task,
+      review: "standard",
+      proposalOnly: true,
+      notice: "Whole-harness assessment: quality mode · review-first.",
+    };
+  }
+  if (posture === "economical") {
+    return {
+      task,
+      review: "strong",
+      proposalOnly: true,
+      notice: "Whole-harness assessment: economical mode · proposal-only, verify every claim.",
+    };
+  }
+  return {
+    task,
+    review: "strong",
+    proposalOnly: true,
+    notice: "Whole-harness assessment: quality recommended · strong review required.",
+  };
 }
 
 export function createEngineProfile(input: {

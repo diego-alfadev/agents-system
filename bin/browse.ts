@@ -24,7 +24,13 @@ import {
 import { discoverRuntime, summarizeDiscovery } from "./discovery";
 import { scanAgentSetup, type SourceCandidate } from "../src/application/scan-setup";
 import { loadEngineProfile } from "../src/adapters/file-engine-profile-store";
-import { engineProfileSummary } from "../src/application/engine-profile";
+import { engineProfileSummary, evaluateAssistedTaskRisk } from "../src/application/engine-profile";
+import { createCliGenerationEngine } from "../src/adapters/cli-generation-engine";
+import { probeGenerationEngine } from "../src/application/generation-engine";
+import {
+  AlignmentProposalError,
+  createAlignmentProposal,
+} from "../src/application/alignment-proposal";
 import {
   applyProfileMigration,
   rollbackProfileMigration,
@@ -32,7 +38,11 @@ import {
 import {
   listMigrationDrafts,
   listMigrationTransactions,
+  preferLocalProfileOverrides,
+  rankAlignmentProfiles,
+  suggestAlignmentProfileName,
 } from "../src/application/profile-migration-cockpit";
+import { configureEngineProfile } from "./engine";
 
 const PATHS = resolveRuntimePaths();
 
@@ -432,7 +442,14 @@ async function showDiscovery() {
 
 async function showAssistantSettings() {
   banner("AI Help");
-  const profile = await loadEngineProfile(PATHS.engineProfileFile);
+  let profile;
+  let unreadable = false;
+  try {
+    profile = await loadEngineProfile(PATHS.engineProfileFile);
+  } catch (error) {
+    unreadable = true;
+    showSafeOperationError("Saved AI help settings are unreadable.", error);
+  }
   if (profile) {
     console.log(`  ${c.green("●")} ${engineProfileSummary(profile)}`);
     console.log(`  ${c.dim(`${profile.engine} · ${profile.model}`)}`);
@@ -445,7 +462,7 @@ async function showAssistantSettings() {
     message: "AI help settings:",
     choices: [
       { name: profile ? "Change quality, agent, or model" : "Set up AI help", value: "configure" },
-      ...(profile ? [{ name: "Disable saved AI help", value: "clear" }] : []),
+      ...(profile || unreadable ? [{ name: "Disable saved AI help", value: "clear" }] : []),
       { name: "Back", value: "back" },
     ],
   });
@@ -536,7 +553,7 @@ async function editProfile() {
 
   profileDoc.include = selected;
   await writeFile(profilePath, stringifyYAML(profileDoc), "utf8");
-  console.log(`\n  ${c.green("✓")} Saved. Run ${c.cyan("gentlesmith sync --apply")} to render.\n`);
+  console.log(`\n  ${c.green("✓")} Saved. Export a Profile v1 manifest, then use ${c.cyan("gentlesmith v1 preview")} for a supported target.\n`);
   await pause();
 }
 
@@ -580,7 +597,7 @@ async function createProfile() {
 
   await writeFile(filePath, stringifyYAML(profile), "utf8");
   console.log(`\n  ${c.green("✓")} Created ${c.cyan(fileName)} with ${selected.length} fragments.`);
-  console.log(`  Run ${c.cyan("gentlesmith sync --apply")} to render.\n`);
+  console.log(`  Export a Profile v1 manifest, then use ${c.cyan("gentlesmith v1 preview")} for a supported target.\n`);
   await pause();
 }
 
@@ -712,68 +729,16 @@ async function dryRun() {
   await pause();
 }
 
-async function applyNow() {
-  banner("Apply Current Bindings");
-  const ok = await confirm({ message: "Write current target bindings to agent config files?", default: true });
-  if (!ok) return;
-  if (runGentlesmith(["sync", "--apply"])) console.log(`\n  ${c.green("✓")} Done.\n`);
-  await pause();
-}
-
-async function applyProfile() {
-  banner("Apply / Switch Profile");
-  const profiles = await loadProfiles();
-  if (profiles.length === 0) {
-    console.log("  No profiles found. Run forge first.\n");
-    await pause();
-    return;
-  }
-
-  const profileName = await select({
-    message: "Profile to apply:",
-    choices: profiles.map((profile) => ({
-      name: `${profile.name}${profile.isLocal ? c.yellow(" (local)") : c.dim(" (bundled)")}  ${c.dim(`${profile.include.length} fragments`)}`,
-      value: profile.name,
-    })),
-  });
-
-  banner(`Apply: ${profileName}`);
-  console.log(`  Previewing switch to ${c.cyan(profileName)}...\n`);
-  const previewOk = runGentlesmith(["apply", profileName]);
-  if (!previewOk) {
-    await pause();
-    return;
-  }
-
-  const ok = await confirm({ message: `Apply ${profileName} now?`, default: false });
-  if (!ok) {
-    console.log(`\n  ${c.dim("No changes written.")}\n`);
-    await pause();
-    return;
-  }
-
-  if (runGentlesmith(["apply", profileName, "--apply"])) {
-    console.log(`\n  ${c.green("✓")} Applied ${c.cyan(profileName)}.\n`);
-  }
-  await pause();
-}
-
 async function alignAgentSetup() {
   while (true) {
     banner("Align Agent Setup");
     const drafts = await listMigrationDrafts(process.cwd());
     const transactions = await listMigrationTransactions(PATHS.runtimeHome);
 
-    if (drafts.length === 0 && transactions.length === 0) {
-      console.log("  No reviewed alignment proposals or rollback points found.\n");
-      console.log(`  ${c.dim("Start with Scan/import or run a harness assessment first.")}\n`);
-      await pause();
-      return;
-    }
-
     const action = await select({
       message: "What do you want to do?",
       choices: [
+        { name: `${c.green("Create")} a new alignment proposal`, value: "create" },
         ...(drafts.length > 0
           ? [{ name: `${c.green("Review")} and align one agent`, value: "migrate" }]
           : []),
@@ -784,8 +749,188 @@ async function alignAgentSetup() {
       ],
     });
     if (action === "back") return;
+    if (action === "create") await createAlignmentProposalFromBrowse();
     if (action === "migrate") await migrateAgentFromDraft(drafts);
     if (action === "rollback") await rollbackAgentMigration(transactions);
+  }
+}
+
+async function createAlignmentProposalFromBrowse() {
+  banner("New Alignment Proposal");
+  const profiles = await loadProfiles();
+  if (profiles.length === 0) {
+    console.log("  No profile exists to use as the desired source of truth.\n");
+    console.log(`  ${c.dim("Create or import a profile first.")}\n`);
+    await pause();
+    return;
+  }
+
+  const targets = await loadTargets();
+  const availableProfiles = preferLocalProfileOverrides(profiles);
+  const rankedProfiles = rankAlignmentProfiles(
+    availableProfiles,
+    targets.filter((target) => target.enabled).map((target) => target.profile),
+  );
+  const profileName = await select({
+    message: "Profile that should become the source of truth:",
+    choices: rankedProfiles.map((profile, index) => ({
+      name: `${profile.name}${profile.isLocal ? c.yellow(" (personal)") : c.dim(" (built-in)")}` +
+        (index === 0 ? c.green("  recommended") : ""),
+      value: profile.name,
+    })),
+  });
+  const selectedProfile = availableProfiles.find((profile) => profile.name === profileName)!;
+  const draftName = (await input({
+    message: "Name for the reviewed profile:",
+    default: suggestAlignmentProfileName(selectedProfile),
+    validate: (value) =>
+      /^[a-z0-9][a-z0-9._-]*$/i.test(value.trim()) ||
+      "Use a short portable name without spaces.",
+  })).trim();
+  const believedCurrentState = (await input({
+    message: "What do you believe is active today?",
+    default: "My agents share a similar setup, but some instructions may differ or have been overwritten.",
+    validate: (value) => value.trim().length > 0 || "This answer prevents speculative work.",
+  })).trim();
+  const desiredState = (await input({
+    message: "What outcome do you want?",
+    default: selectedProfile.description ||
+      `Use ${draftName} consistently while preserving agent-specific capabilities.`,
+    validate: (value) => value.trim().length > 0 || "Describe the desired outcome.",
+  })).trim();
+  const boundary = (await input({
+    message: "What must be preserved or avoided?",
+    default: "Preserve agent-specific tools and capabilities. Do not modify live files without confirmation.",
+  })).trim();
+
+  let assistant = await loadEngineProfile(PATHS.engineProfileFile);
+  if (!assistant) {
+    banner("Set Up AI Help");
+    console.log(`  ${c.dim("A local agent will analyze the evidence and produce a proposal only.")}\n`);
+    try {
+      assistant = await configureEngineProfile();
+    } catch (error) {
+      showSafeOperationError("AI help could not be configured.", error);
+      await pause();
+      return;
+    }
+  }
+  let engine = createCliGenerationEngine(assistant.engine);
+  if (!engine.available()) {
+    banner("Refresh AI Help");
+    console.log(`  ${c.yellow("!")} The saved ${assistant.engine} agent is no longer available.`);
+    console.log(`  ${c.dim("Choose another installed agent or model to continue.")}\n`);
+    try {
+      assistant = await configureEngineProfile();
+      engine = createCliGenerationEngine(assistant.engine);
+    } catch (error) {
+      showSafeOperationError("AI help could not be refreshed.", error);
+      await pause();
+      return;
+    }
+  }
+
+  banner("Building Alignment Proposal");
+  console.log(`  Profile: ${c.cyan(draftName)}`);
+  console.log(`  AI help: ${c.dim(engineProfileSummary(assistant))}`);
+  console.log(`  ${c.dim(evaluateAssistedTaskRisk("harness-assessment", assistant.posture).notice)}`);
+  console.log(`  ${c.dim("Scanning and generation are read-only. Nothing will be applied.")}\n`);
+
+  try {
+    const result = await withBrowseProgress(
+      "Analyzing the harness and forging the reviewed profile",
+      async () => {
+        await probeGenerationEngine(engine, { model: assistant.model });
+        return createAlignmentProposal({
+          workspaceRoot: process.cwd(),
+          runtimeHome: PATHS.runtimeHome,
+          packageRoot: PACKAGE_ROOT,
+          profileName,
+          draftName,
+          intent: {
+            believedCurrentState,
+            desiredState,
+            boundaries: boundary ? [boundary] : [],
+            includeProfileSuggestions: false,
+          },
+          engine,
+          generationOptions: { model: assistant.model },
+        });
+      },
+    );
+    banner("Alignment Proposal Ready");
+    console.log(`  ${c.green("✓")} Harness evidence collected.`);
+    console.log(`  ${c.green("✓")} Reviewable ${draftName} profile generated.`);
+    console.log(`  ${c.green("✓")} ${result.draft.migrationPreviews.length} agent migration(s) passed ownership checks.`);
+    if (result.assessment.validationWarnings.length > 0) {
+      console.log(`  ${c.yellow("!")} ${result.assessment.validationWarnings.length} assessment warning(s) need review.`);
+    }
+    console.log(`  ${c.dim("No live agent files were changed.")}\n`);
+    const next = await select({
+      message: "Next:",
+      choices: [
+        ...(result.draft.migrationPreviews.length > 0
+          ? [{ name: "Review and align one agent", value: "align" }]
+          : []),
+        { name: "Open assessment and profile files", value: "open" },
+        { name: "Back", value: "back" },
+      ],
+    });
+    if (next === "align") {
+      const drafts = await listMigrationDrafts(process.cwd());
+      const draft = drafts.find((item) => item.path === result.draftDir);
+      if (draft) await migrateAgentFromDraft([draft]);
+    }
+    if (next === "open") {
+      const opened = openPathsInCode([result.assessmentDir, result.draftDir]);
+      if (!opened) openPathInEditor(result.draftDir, "folder");
+      await pause();
+    }
+  } catch (error) {
+    showSafeOperationError("The alignment proposal could not be completed.", error);
+    console.log(`  ${c.dim("No live agent files were changed.")}\n`);
+    if (error instanceof AlignmentProposalError) {
+      const action = await select({
+        message: "Recovery:",
+        choices: [
+          { name: "Open the saved diagnostic bundle", value: "open" },
+          { name: "Change AI help settings", value: "configure" },
+          { name: "Back", value: "back" },
+        ],
+      });
+      if (action === "open") {
+        const opened = openPathsInCode([error.assessmentDir]);
+        if (!opened) openPathInEditor(error.assessmentDir, "folder");
+        await pause();
+      }
+      if (action === "configure") {
+        try {
+          await configureEngineProfile();
+        } catch (configurationError) {
+          showSafeOperationError("AI help could not be configured.", configurationError);
+          await pause();
+        }
+      }
+      return;
+    }
+    await pause();
+  }
+}
+
+async function withBrowseProgress<T>(label: string, operation: () => Promise<T>): Promise<T> {
+  if (!process.stdout.isTTY) return operation();
+  const startedAt = Date.now();
+  const frames = ["⚒", "✦", "✧", "✦"];
+  let index = 0;
+  const timer = setInterval(() => {
+    const elapsed = Math.round((Date.now() - startedAt) / 1000);
+    process.stdout.write(`\r  ${frames[index++ % frames.length]} ${label} · ${elapsed}s`);
+  }, 250);
+  try {
+    return await operation();
+  } finally {
+    clearInterval(timer);
+    process.stdout.write("\r\x1b[2K");
   }
 }
 
@@ -1178,8 +1323,12 @@ export async function runBrowse(): Promise<void> {
     const profiles = await loadProfiles();
     const targets = await loadTargets();
     console.log(`  ${c.dim(`${fragments.length} fragments  ·  ${profiles.length} profiles  ·  ${targets.length} installed targets`)}\n`);
-    const assistant = await loadEngineProfile(PATHS.engineProfileFile);
-    console.log(`  ${c.dim(engineProfileSummary(assistant))}\n`);
+    try {
+      const assistant = await loadEngineProfile(PATHS.engineProfileFile);
+      console.log(`  ${c.dim(engineProfileSummary(assistant))}\n`);
+    } catch {
+      console.log(`  ${c.yellow("!")} ${c.dim("Saved AI help settings are unreadable. Reset them from AI help settings.")}\n`);
+    }
 
     let action: string;
     try {
@@ -1191,7 +1340,6 @@ export async function runBrowse(): Promise<void> {
           { name: `${c.green("Scan/import")} personal agent instructions`, value: "modularize-agents" },
           { name: `${c.green("Improve")} profile`, value: "improve" },
           { name: `${c.green("Align")} agent setup`, value: "align-agent-setup" },
-          { name: `${c.green("Apply")} profile switch`, value: "apply-profile" },
           { name: `${c.green("Review")} export/profile`, value: "export-profile" },
           { name: `${c.yellow("Open")} latest handoff bundle`, value: "bundle" },
           { name: `${c.dim("Advanced")} patch from skill / idea`, value: "patch" },
@@ -1209,7 +1357,6 @@ export async function runBrowse(): Promise<void> {
           { name: `${c.green("+")} Advanced: new local fragment`, value: "scaffold" },
           new Separator(c.dim("── render ──")),
           { name: `${c.yellow("▶")} Advanced: dry-run low-level sync`, value: "dryrun" },
-          { name: `${c.magenta("▶")} Advanced: apply current bindings`, value: "apply" },
           new Separator(""),
           { name: `${c.dim("exit")}`, value: "exit" },
         ],
@@ -1226,7 +1373,6 @@ export async function runBrowse(): Promise<void> {
         case "modularize-agents": await modularizeAgentsProfile(); break;
         case "improve": await improveProfile(); break;
         case "align-agent-setup": await alignAgentSetup(); break;
-        case "apply-profile": await applyProfile(); break;
         case "export-profile": await exportProfile(); break;
         case "patch": await patchProfile(); break;
         case "bundle": await reviewPendingBundle(); break;
@@ -1240,7 +1386,6 @@ export async function runBrowse(): Promise<void> {
         case "create": await createProfile(); break;
         case "scaffold": await scaffoldFragment(); break;
         case "dryrun": await dryRun(); break;
-        case "apply": await applyNow(); break;
         case "exit": clear(); return;
       }
     } catch (err) {

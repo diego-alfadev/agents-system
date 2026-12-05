@@ -1,0 +1,20 @@
+{
+  "description": "Synthetic installation evidence, not behavioral certification of Gentle AI 4.2.0.",
+  "version": "4.2.0",
+  "releaseCommit": "4acaf4241beae1e0c977c92dfe406a270f8d40de",
+  "releaseUrl": "https://github.com/Gentleman-Programming/gentle-ai/releases/tag/v4.2.0",
+  "receipt": {
+    "source": {
+      "tap": "gentleman-programming/tap",
+      "spec": "stable",
+      "versions": { "stable": "4.2.0" }
+    }
+  },
+  "state": {
+    "installed_agents": ["claude-code"],
+    "selection_configured": true,
+    "components": ["persona"],
+    "persona": "custom"
+  },
+  "carrier": "# Synthetic user instructions\n\nKeep this foreign user rule unchanged.\n\n<!-- gentle-ai:persona -->\nA previously managed synthetic persona.\n<!-- /gentle-ai:persona -->\n\nKeep this foreign suffix unchanged.\n"
+}

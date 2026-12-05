@@ -5,6 +5,9 @@ capabilities:
   - id: context7
     type: mcp
     description: Fetch current library documentation through Context7.
+    provider: context7
+    ownership: external
+    portability: reinstallable
     privacy: public
     targets: [codex, claude]
   - id: coolify-api
@@ -20,6 +23,14 @@ capabilities:
       - path: ~/.config/coolify/config.json
         required: false
         description: Optional local Coolify CLI config.
+skills:
+  - id: coolify-manager
+    description: External Coolify operations skill.
+    provider: skills.sh
+    ownership: external
+    portability: reinstallable
+    privacy: public
+    targets: [codex, claude]
 artifacts:
   - ref: artifacts/rules/safety.md
     exposure: embed
