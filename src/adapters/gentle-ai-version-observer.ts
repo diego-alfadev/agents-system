@@ -73,7 +73,15 @@ async function resolveCandidate(candidate: string, maxHops: number, io: GentleAi
     let cursor = root;
     let followed = false;
     for (let index = 0; index < parts.length; index++) {
-      cursor = join(cursor, parts[index]!);
+      const part = parts[index]!;
+      const final = index === parts.length - 1;
+      // ".." must follow the walked physical directory, not a lexically collapsed path.
+      if (part === "." || part === "..") {
+        if (final) return { kind: "unverified", observed };
+        if (part === "..") cursor = dirname(cursor);
+        continue;
+      }
+      cursor = join(cursor, part);
       let before: Stats;
       try {
         before = await io.lstat(cursor);
@@ -81,7 +89,6 @@ async function resolveCandidate(candidate: string, maxHops: number, io: GentleAi
         if (isMissing(error) && !finalWasPresent) return { kind: "missing" };
         return { kind: "unverified", observed };
       }
-      const final = index === parts.length - 1;
       if (before.isSymbolicLink()) {
         const link = await stableLink(cursor, before, io);
         if (link.kind !== "link") return { kind: "unverified", observed };
@@ -92,9 +99,8 @@ async function resolveCandidate(candidate: string, maxHops: number, io: GentleAi
           return { kind: "unverified", observed };
         }
         seen.add(identity);
-        const target = isAbsolute(link.target)
-          ? resolve(link.target) : resolve(dirname(cursor), link.target);
-        physical = resolve(target, ...parts.slice(index + 1));
+        const target = isAbsolute(link.target) ? link.target : `${dirname(cursor)}${sep}${link.target}`;
+        physical = [target, ...parts.slice(index + 1)].join(sep);
         followed = true;
         break;
       }

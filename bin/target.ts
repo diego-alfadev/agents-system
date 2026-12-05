@@ -1,28 +1,20 @@
 #!/usr/bin/env bun
 
-import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { loadProfileManifest } from "../src/domain/profile";
 import {
-  BLOCK_RE,
-  FRAGMENT_MARKER_PREFIX,
   cloneTemplateTarget,
   listInstalledTargets,
   listTargetTemplates,
-  loadProfile,
   loadInstalledTarget,
   resolveRuntimePaths,
-  resolveUserPath,
   saveInstalledTarget,
   createInstalledTarget,
+  detectExistingTargetTemplates,
+  resolveUserPath,
   targetRegistrationReviewCommand,
-  stripManagedBlock,
   ensureRuntimeState,
   removeInstalledTarget,
   type TargetSpec,
 } from "./runtime";
-import { purgeOpenCodeGentlesmithAgents } from "./opencode";
 
 import { applyTargetAdoption, previewTargetAdoption, rollbackTargetAdoption, readTargetRegistration } from "../src/application/target-registration";
 
@@ -30,13 +22,15 @@ function usage(): never {
   console.log("Usage:");
   console.log("  gentlesmith target list");
   console.log("  gentlesmith target add <template>");
-  console.log("  gentlesmith target set-profile <name> <profile>");
+  console.log("  gentlesmith target add --from-existing [<template>]");
+  console.log("      installs and registers each built-in target whose destination already holds Gentlesmith output");
   console.log("  gentlesmith target enable <name>");
   console.log("  gentlesmith target disable <name>");
   console.log("  gentlesmith target remove <name>");
   console.log("  gentlesmith target adopt <installed-name> [--confirm-preview-hash <sha256> --apply]");
+  console.log("      registers the target definition only; to take over hand-written instructions in the");
+  console.log("      destination file use `gentlesmith adopt --target <installed-name>`");
   console.log("  gentlesmith target adopt-rollback <installed-name> --confirm-preview-hash <sha256> [--apply]");
-  console.log("  gentlesmith target purge <name>");
   process.exit(1);
 }
 
@@ -74,7 +68,16 @@ async function addTarget(templateName?: string): Promise<void> {
 
   const installed = await loadInstalledTarget(paths, templateName);
   if (installed) {
-    if (!await readTargetRegistration(paths.runtimeHome, templateName)) {
+    let registration;
+    try {
+      registration = await readTargetRegistration(paths.runtimeHome, templateName);
+    } catch (error) {
+      console.log(`Target already installed: ${templateName}`);
+      console.log(`Registration could not be verified: ${error instanceof Error ? error.message : String(error)}`);
+      console.log(`Review registration: ${targetRegistrationReviewCommand(paths, templateName)}`);
+      return;
+    }
+    if (!registration) {
       console.log(`Target already installed but not registered: ${templateName}`);
       console.log("Definition preserved; adoption requires explicit review.");
       console.log(`Review registration: ${targetRegistrationReviewCommand(paths, templateName)}`);
@@ -87,6 +90,39 @@ async function addTarget(templateName?: string): Promise<void> {
   const spec = await cloneTemplateTarget(paths, templateName);
   await createInstalledTarget(paths, templateName, spec);
   console.log(`Installed target: ${templateName}`);
+}
+
+/** Earlier Gentlesmith output already names the file it was written to; registering the matching
+ * built-in target is what lets adopt take that region over. Only managed-block and prepend
+ * templates qualify, since adopt and Profile v1 support no other mode. */
+async function addTargetsFromExisting(only?: string): Promise<void> {
+  const paths = resolveRuntimePaths();
+  await ensureRuntimeState(paths);
+  if (only !== undefined) {
+    const known = (await listTargetTemplates(paths)).map(({ name }) => name);
+    if (!known.includes(only)) throw new Error(`unknown template ${only}; known: ${known.join(", ")}`);
+  }
+  const qualifies = ({ name, spec }: { name: string; spec: TargetSpec }) =>
+    (spec.mode === "managed-block" || spec.mode === "prepend") && (only === undefined || name === only);
+  const scan = await detectExistingTargetTemplates(paths);
+  const detected = scan.detected.filter(qualifies);
+  const failures = scan.failures.filter(({ template }) => qualifies(template));
+  if (detected.length === 0 && failures.length === 0) {
+    console.log(only === undefined
+      ? "No built-in target destination holds Gentlesmith output; nothing was installed."
+      : `The ${only} target destination holds no Gentlesmith output (or ${only} is not a managed-block/prepend template); nothing was installed.`);
+    return;
+  }
+  for (const template of detected) {
+    console.log(`Detected Gentlesmith output: ${template.name} → ${resolveUserPath(template.spec.destination)}`);
+    await addTarget(template.name);
+  }
+  if (detected.length > 0) console.log(`Next: gentlesmith adopt --target <name> previews taking over the region; no agent file was changed.`);
+  if (failures.length > 0) {
+    throw new Error(["Some built-in target destinations exist but could not be read, so whether they hold Gentlesmith output is unknown; nothing was installed for them:",
+      ...failures.map(({ template, path, code, message }) => `  ${template.name}: cannot read ${path} (${code}): ${message}`),
+      "Restore read access or fix the path, then run gentlesmith target add --from-existing again."].join("\n"));
+  }
 }
 
 async function setTargetEnabled(name: string | undefined, enabled: boolean): Promise<void> {
@@ -104,34 +140,6 @@ async function setTargetEnabled(name: string | undefined, enabled: boolean): Pro
   console.log(`${enabled ? "Enabled" : "Disabled"} target: ${name}`);
 }
 
-async function setTargetProfile(name: string | undefined, profileName: string | undefined): Promise<void> {
-  if (!name || !profileName) usage();
-  const paths = resolveRuntimePaths();
-  await ensureRuntimeState(paths);
-  const installed = await loadInstalledTarget(paths, name);
-  if (!installed) {
-    console.error(`Target not installed: ${name}`);
-    process.exit(1);
-  }
-
-  try {
-    if (existsSync(resolveUserPath(profileName)) && profileName.endsWith(".yaml")) {
-      await loadProfileManifest(resolveUserPath(profileName));
-    } else {
-      await loadProfile(paths, profileName);
-    }
-  } catch {
-    console.error(`Profile not found or invalid: ${profileName}`);
-    process.exit(1);
-  }
-
-  await saveInstalledTarget(paths, name, {
-    ...installed.spec,
-    profile: profileName,
-  });
-  console.log(`Set target profile: ${name} → ${profileName}`);
-}
-
 async function removeTarget(name?: string): Promise<void> {
   if (!name) usage();
   const paths = resolveRuntimePaths();
@@ -143,50 +151,6 @@ async function removeTarget(name?: string): Promise<void> {
   }
   await removeInstalledTarget(paths, name);
   console.log(`Removed target definition: ${name}`);
-}
-
-async function purgeManagedBlock(spec: TargetSpec): Promise<void> {
-  const destination = resolveUserPath(spec.destination);
-  if (!existsSync(destination)) return;
-  const current = await readFile(destination, "utf8");
-  if (!BLOCK_RE.test(current)) return;
-
-  const stripped = stripManagedBlock(current);
-  const finalContent = stripped.length > 0 ? `${stripped}\n` : "";
-  await writeFile(destination, finalContent, "utf8");
-}
-
-async function purgePerFragment(spec: TargetSpec): Promise<void> {
-  const destination = resolveUserPath(spec.destination);
-  if (!existsSync(destination)) return;
-  const files = (await readdir(destination)).filter((file) => file.endsWith(".mdc"));
-  for (const file of files) {
-    const fullPath = join(destination, file);
-    const content = await readFile(fullPath, "utf8");
-    if (content.includes(FRAGMENT_MARKER_PREFIX)) {
-      await unlink(fullPath);
-    }
-  }
-}
-
-async function purgeTarget(name?: string): Promise<void> {
-  if (!name) usage();
-  const paths = resolveRuntimePaths();
-  await ensureRuntimeState(paths);
-  const installed = await loadInstalledTarget(paths, name);
-  if (!installed) {
-    console.error(`Target not installed: ${name}`);
-    process.exit(1);
-  }
-
-  if (installed.spec.mode === "per-fragment") {
-    await purgePerFragment(installed.spec);
-  } else if (installed.spec.mode === "opencode-agent") {
-    await purgeOpenCodeGentlesmithAgents(installed.spec.destination);
-  } else {
-    await purgeManagedBlock(installed.spec);
-  }
-  console.log(`Purged rendered output for target: ${name}`);
 }
 
 function shellQuote(value: string): string { return `'${value.replaceAll("'", "'\\''")}'`; }
@@ -239,7 +203,10 @@ export async function runTarget(args: string[]): Promise<void> {
   if (!["adopt", "adopt-rollback"].includes(args[0] ?? "") && args.some(arg => arg === "--confirm-preview-hash" || arg.startsWith("--confirm-preview-hash="))) {
     throw new Error("Adoption confirmation is only supported by target adopt/adopt-rollback.");
   }
-  const [subcommand, name, value] = args;
+  const [subcommand, name] = args;
+  if (subcommand === "set-profile" || subcommand === "purge") {
+    throw new Error(`unsupported target deployment route: target ${subcommand} is retired; use Profile v1 preview and hash-bound apply for managed-block/prepend targets. Per-fragment and OpenCode deployment are unsupported in this beta.`);
+  }
   switch (subcommand) {
     case "adopt":
       await adopt(args.slice(1), false);
@@ -251,10 +218,12 @@ export async function runTarget(args: string[]): Promise<void> {
       await listTargets();
       return;
     case "add":
+      if (name === "--from-existing") {
+        if (args.length > 3 || args[2]?.startsWith("--")) usage();
+        await addTargetsFromExisting(args[2]);
+        return;
+      }
       await addTarget(name);
-      return;
-    case "set-profile":
-      await setTargetProfile(name, value);
       return;
     case "enable":
       await setTargetEnabled(name, true);
@@ -264,9 +233,6 @@ export async function runTarget(args: string[]): Promise<void> {
       return;
     case "remove":
       await removeTarget(name);
-      return;
-    case "purge":
-      await purgeTarget(name);
       return;
     default:
       usage();

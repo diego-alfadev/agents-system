@@ -117,9 +117,7 @@ function summarize(
       exportPublic: `gentlesmith export --profile ${bundle.manifestPath} --public`,
       ...(targetName ? {
         addTarget: `gentlesmith target add ${targetName}`,
-        bindTarget: `gentlesmith target set-profile ${targetName} ${bundle.manifestPath}`,
-        previewSync: `gentlesmith sync --target ${targetName}`,
-        applySync: `gentlesmith sync --target ${targetName} --apply`,
+        previewTarget: `gentlesmith v1 preview --profile ${bundle.manifestPath} --target ${targetName} --json`,
       } : {}),
     },
   };
