@@ -331,6 +331,13 @@ describe("profile rehydration plan", () => {
         status: "missing-binary",
       })]);
 
+      await mkdir(join(emptyPath, "engram"));
+      const directoryOnPath = JSON.parse(await runProfileV1Command([
+        "rehydrate", "--profile", profilePath, "--home", root, "--path", emptyPath, "--json",
+      ]));
+      expect(directoryOnPath.items).toEqual([expect.objectContaining({ status: "missing-binary" })]);
+      await rm(join(emptyPath, "engram"), { recursive: true });
+
       const executable = join(emptyPath, "engram");
       await Bun.write(executable, "#!/bin/sh\nexit 0\n");
       await chmod(executable, 0o755);

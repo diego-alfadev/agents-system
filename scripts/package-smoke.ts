@@ -59,7 +59,7 @@ async function publicPayload(root: string) {
   const directories = new Set(["bin/", "src/", "fragments/", "presets/"]);
   const explicit = new Set([
     "profiles/blank.yaml", "profiles/jarvis.yaml", "profiles/surgical.yaml",
-    ...["agents", "antigravity", "claude", "codex", "cursor", "opencode"].map(name => `targets/${name}.yaml`),
+    ...["agents", "antigravity", "claude", "codex", "cursor", "opencode", "opencode-agents"].map(name => `targets/${name}.yaml`),
     "README.md", "PROFILE_V1.md", "SETUP.md", "DEMO.md", "GENTLE_AI_CONTRACT.md", "GENTLE_AI_VALUE_PROPOSITION.md", "ROADMAP.md",
     "skills/gentlesmith/SKILL.md", "skills/gentlesmith/references/cli-workflows.md",
   ]);
@@ -102,9 +102,9 @@ async function smoke() {
       TMPDIR: join(root, "tmp"), XDG_CACHE_HOME: join(root, "cache"), BUN_INSTALL_CACHE_DIR: join(root, "cache"),
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "", NO_COLOR: "1",
     };
-    const invoke = (cmd: string[], cwd = root, childEnv = env) => {
+    const invoke = (cmd: string[], cwd = root, childEnv = env, expectedExit = 0) => {
       const result = Bun.spawnSync({ cmd, cwd, env: childEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000 });
-      if (result.exitCode !== 0) throw Error(`Smoke command failed (${result.exitCode}): ${cmd[0]} ${cmd.slice(1).join(" ")}\n${result.stderr.toString()}`);
+      if (result.exitCode !== expectedExit) throw Error(`Smoke command failed (${result.exitCode}): ${cmd[0]} ${cmd.slice(1).join(" ")}\n${result.stderr.toString()}`);
       if (result.stderr.length) throw Error(`Unexpected smoke diagnostics: ${result.stderr.toString()}`);
       return result.stdout;
     };
@@ -130,7 +130,8 @@ async function smoke() {
     assertPayload(source.payload, (await publicPayload(unpacked)).payload);
     const entry = join(unpacked, "bin/distribute.ts");
     const cliEnv = { ...env, PATH: "", NODE_PATH: dependencyRoot };
-    const cli = (args: string[], path = entry) => invoke([process.execPath, "run", path, ...args], root, cliEnv).toString();
+    const cli = (args: string[], path = entry, expectedExit = 0) =>
+      invoke([process.execPath, "run", path, ...args], root, cliEnv, expectedExit).toString();
     for (const alias of ["--version", "version", "-v"]) {
       if (cli([alias]) !== `${source.manifest.version}\n`) throw Error(`Version alias differs: ${alias}`);
       const identity = JSON.parse(cli([alias, "--json"]));
@@ -140,7 +141,7 @@ async function smoke() {
     }
     if (cli(["--help"]) !== cli(["--help"], join(sourceRoot, "bin/distribute.ts"))) throw Error("Extracted help differs from source");
     if (source.coverage.guide) {
-      const guide = cli(["guide"]);
+      const guide = cli(["guide"], entry, 1);
       if (!guide.startsWith("The guide requires an interactive terminal. No files were changed.") || !guide.includes("persists preview bookkeeping")) throw Error("Extracted guide refusal differs");
     }
     if (existsSync(runtime) || (await readdir(home)).length !== 0) throw Error("Read-only smoke changed disposable runtime/HOME");

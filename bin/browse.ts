@@ -442,7 +442,14 @@ async function showDiscovery() {
 
 async function showAssistantSettings() {
   banner("AI Help");
-  const profile = await loadEngineProfile(PATHS.engineProfileFile);
+  let profile;
+  let unreadable = false;
+  try {
+    profile = await loadEngineProfile(PATHS.engineProfileFile);
+  } catch (error) {
+    unreadable = true;
+    showSafeOperationError("Saved AI help settings are unreadable.", error);
+  }
   if (profile) {
     console.log(`  ${c.green("●")} ${engineProfileSummary(profile)}`);
     console.log(`  ${c.dim(`${profile.engine} · ${profile.model}`)}`);
@@ -455,7 +462,7 @@ async function showAssistantSettings() {
     message: "AI help settings:",
     choices: [
       { name: profile ? "Change quality, agent, or model" : "Set up AI help", value: "configure" },
-      ...(profile ? [{ name: "Disable saved AI help", value: "clear" }] : []),
+      ...(profile || unreadable ? [{ name: "Disable saved AI help", value: "clear" }] : []),
       { name: "Back", value: "back" },
     ],
   });
@@ -1316,8 +1323,12 @@ export async function runBrowse(): Promise<void> {
     const profiles = await loadProfiles();
     const targets = await loadTargets();
     console.log(`  ${c.dim(`${fragments.length} fragments  ·  ${profiles.length} profiles  ·  ${targets.length} installed targets`)}\n`);
-    const assistant = await loadEngineProfile(PATHS.engineProfileFile);
-    console.log(`  ${c.dim(engineProfileSummary(assistant))}\n`);
+    try {
+      const assistant = await loadEngineProfile(PATHS.engineProfileFile);
+      console.log(`  ${c.dim(engineProfileSummary(assistant))}\n`);
+    } catch {
+      console.log(`  ${c.yellow("!")} ${c.dim("Saved AI help settings are unreadable. Reset them from AI help settings.")}\n`);
+    }
 
     let action: string;
     try {
