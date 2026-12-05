@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -61,12 +61,23 @@ describe("draft-independent manual Claude persona retirement", () => {
       expect(applied.applied).toBe(true);
       expect(await readFile(f.sourcePath)).toEqual(expected);
       expect(await readFile(applied.backupPath!)).toEqual(source);
+      expect((await stat(applied.backupPath!)).mode & 0o077).toBe(0);
+      expect((await stat(join(applied.backupPath!, "..", "transaction.json"))).mode & 0o077).toBe(0);
       const receipt = JSON.parse(await readFile(join(applied.backupPath!, "..", "transaction.json"), "utf8"));
       expect(receipt.manualMarkedPersonaSha256).toBe(preview.selectedSha256);
       expect(await retireManualClaudePersona(confirm)).toMatchObject({ applied: false, changed: false });
       expect(await readdir(join(f.runtimeHome, "backups", "profile-migrations"))).toHaveLength(1);
+      const transactionPath = join(applied.backupPath!, "..", "transaction.json");
+      const interrupted = await readFile(transactionPath, "utf8");
+      await Bun.write(transactionPath, JSON.stringify({ ...JSON.parse(interrupted), status: "rolling-back" }, null, 2) + "\n");
+      await Bun.write(f.sourcePath, source);
+      const rollingBack = await readFile(transactionPath, "utf8");
+      await rollbackProfileMigration({ transactionId: applied.transactionId!, runtimeHome: f.runtimeHome,
+        homeDir: f.homeDir, apply: false });
+      expect(await readFile(transactionPath, "utf8")).toBe(rollingBack);
       await rollbackProfileMigration({ transactionId: applied.transactionId!, runtimeHome: f.runtimeHome,
         homeDir: f.homeDir, apply: true });
+      expect(JSON.parse(await readFile(transactionPath, "utf8")).status).toBe("rolled-back");
       expect(await readFile(f.sourcePath)).toEqual(source);
     } finally { await rm(f.root, { recursive: true, force: true }); }
   });

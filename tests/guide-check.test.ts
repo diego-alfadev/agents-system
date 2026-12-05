@@ -191,21 +191,19 @@ describe("gentlesmith guide --check", () => {
       expect(claude!.next.command).toBeNull();
     }));
 
-  test("a symlinked destination is refused naming the link and its target, and adopt agrees", () =>
+  test("a symlinked destination is classified by the file it resolves to, naming the link, and adopt agrees", () =>
     withFixture(null, {}, async s => {
       const real = join(s.home, "dotfiles", "CLAUDE.md");
       await mkdir(dirname(real), { recursive: true });
       await writeFile(real, APRIL);
       await symlink(real, s.destination);
       const [claude] = s.check("claude").targets;
-      expect(claude!.case).toBe("refused");
-      expect(claude!.reason).toContain("symbolic link");
-      expect(claude!.reason).toContain(real);
-      expect(claude!.reason).toContain("replace the link with the file");
-      expect(claude!.next.command).toBeNull();
+      expect(claude!.case).toBe("hand-written");
+      expect(claude!.reason).toContain(`symbolic link to ${real}`);
+      expect(claude!.reason).toContain("leaves the link unchanged");
+      expect(claude!.next.command).toBe("gentlesmith adopt --target 'claude'");
       const adopted = s.run(["adopt", "--target", "claude", "--json"]);
-      expect(adopted.exitCode).not.toBe(0);
-      expect(adopted.stderr.toString()).toContain("final-symlink");
+      expect([adopted.exitCode, adopted.stderr.toString()]).toEqual([0, ""]);
       expect(await readFile(real, "utf8")).toBe(APRIL);
     }));
 
@@ -346,10 +344,10 @@ describe("gentlesmith guide --check", () => {
     withFixture(APRIL, { install: false }, async s => {
       const report = s.check();
       expect(report.targets.map(target => [target.target, target.case])).toEqual([
-        ["claude", "hand-written"], ["codex", "empty"], ["opencode", "refused"],
+        ["claude", "hand-written"], ["codex", "empty"], ["opencode-agents", "empty"], ["opencode", "refused"],
       ]);
       expect(report.targets[0]!.next.command).toBe("gentlesmith target add 'claude'");
-      expect(report.targets[2]!.reason).toContain("opencode-agent");
+      expect(report.targets[3]!.reason).toContain("opencode-agent");
     }));
 
   test("human output names the case, why, the exact next command and what it changes", () =>

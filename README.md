@@ -190,7 +190,7 @@ Use `gentlesmith --version --json` to identify the package actually executing: p
 ## Safety model
 
 - Profile v1 destination writes require the exact reviewed preview hash and explicit `--apply`; the separate coach migration has its own preview and rollback contract.
-- Profile v1 writes only its managed overlay marker on a supported target. OpenCode deployment is unsupported in this beta.
+- Profile v1 writes only its managed overlay marker on a supported target. OpenCode deployment through `opencode.json` is unsupported in this beta; its global rules file `~/.config/opencode/AGENTS.md` is a regular `prepend` target named `opencode-agents`.
 - Profile v1 preview leaves target/agent bytes unchanged and persists the exact plan under the selected runtime. Apply requires that persisted hash, explicit `--apply`, fresh registration and lock-time footprint/identity checks. It changes only the direct top-level `profile` scalar and its own managed region, preserving other bytes. Missing or stale registration requests explicit one-time adoption; it never auto-adopts. Completed transaction backups and exact replay receipts are retained under `transactions/profile-v1/completed/`.
 
 ## Core model

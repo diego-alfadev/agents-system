@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { stringify as stringifyYAML } from "yaml";
 import {
@@ -123,8 +123,9 @@ export function planAdoptionSpan(source: Uint8Array): AdoptionSpan {
   }
   // Before foreign regions the splice re-inserts "\n\n"; keeping one original newline
   // outside the region makes the result differ from the source by the marker lines only.
-  const keepsSeparator = spans.length > 0 && prefix.length >= 2 && prefix[prefix.length - 1] === 0x0a && prefix[prefix.length - 2] === 0x0a;
-  const adopted = Buffer.from(keepsSeparator ? prefix.subarray(0, prefix.length - 1) : prefix);
+  const text = prefix.toString("utf8");
+  const separator = spans.length === 0 ? 0 : text.endsWith("\r\n\r\n") ? 2 : text.endsWith("\n\n") ? 1 : 0;
+  const adopted = Buffer.from(prefix.subarray(0, prefix.length - separator));
   return { deleteStart: 0, deleteEnd: prefixEnd, adopted, remainder: Buffer.from(bytes.subarray(prefixEnd)),
     adoptedSha256: sha256(adopted), selectedSha256: sha256(prefix) };
 }
@@ -257,7 +258,8 @@ export function buildAdoptionDraft(input: { adopted: Buffer; profileName: string
   const files: AdoptionDraft["files"] = [];
   for (const range of ranges) {
     const label = range.fragment ?? range.heading;
-    const base = label === undefined ? "preamble" : slugify(label) || "section";
+    // Bounded so the ordinal-prefixed filename stays well under the 255-byte component limit.
+    const base = label === undefined ? "preamble" : slugify(label).slice(0, 64).replace(/-+$/, "") || "section";
     const count = used.get(base) ?? 0;
     used.set(base, count + 1);
     const name = count === 0 ? base : `${base}-${count + 1}`;
@@ -333,8 +335,18 @@ export function adoptionEditHint(input: { directory: string; manifest: string; t
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
-export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): Promise<{ manifestPath: string; reused: boolean }> {
-  await mkdir(dirname(outDir), { recursive: true });
+/** Removes a draft this run created, then each now-empty parent directory it created. */
+export async function removeAdoptionDraft(outDir: string, createdParent?: string): Promise<void> {
+  await rm(outDir, { recursive: true, force: true });
+  if (!createdParent) return;
+  for (let directory = dirname(outDir); ; directory = dirname(directory)) {
+    try { await rmdir(directory); } catch { return; }
+    if (directory === createdParent) return;
+  }
+}
+
+export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): Promise<{ manifestPath: string; reused: boolean; createdParent?: string }> {
+  const createdParent = await mkdir(dirname(outDir), { recursive: true });
   const manifestPath = join(outDir, DRAFT_MANIFEST);
   try { await mkdir(outDir, { mode: 0o700 }); }
   catch (error) {
@@ -350,10 +362,10 @@ export async function writeAdoptionDraft(outDir: string, draft: AdoptionDraft): 
     await writeFile(manifestPath, draft.manifest, { flag: "wx", mode: 0o600 });
   } catch (error) {
     // The exclusive mkdir above proves this run created outDir, so removing it is safe.
-    await rm(outDir, { recursive: true, force: true });
+    await removeAdoptionDraft(outDir, createdParent);
     throw error;
   }
-  return { manifestPath, reused: false };
+  return { manifestPath, reused: false, ...(createdParent ? { createdParent } : {}) };
 }
 
 const DRAFT_MANIFEST = "gentlesmith.profile.yaml";

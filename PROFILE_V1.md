@@ -351,7 +351,7 @@ Not yet wired as the default:
 gentlesmith guide --check [--target <id>] [--json]   # read-only; no TTY needed
 ```
 
-The check reads the installed targets (or, when none are installed, the built-in `claude`, `codex` and `opencode` templates), their destination files, their registrations, the deployment status and the installed gentle-ai version. It writes nothing: no runtime state, no preview bookkeeping, no destination change. JSON output has a stable shape:
+The check reads the installed targets (or, when none are installed, the built-in `claude`, `codex`, `opencode` and `opencode-agents` templates), their destination files, their registrations, the deployment status and the installed gentle-ai version. It writes nothing: no runtime state, no preview bookkeeping, no destination change. JSON output has a stable shape:
 
 ```json
 { "schema": "gentlesmith.guide-check/v1",
@@ -378,6 +378,12 @@ gentlesmith v1 apply --profile .gentlesmith-v1-draft/gentlesmith.profile.yaml --
 ```
 
 Preview is read-only. The hash binds the manifest, referenced artifact bytes, installed target definition, destination bytes or absence, and intended output. Apply rechecks ownership and those inputs, then backs up the target and destination before atomically replacing each file. It revalidates source, target, and destination immediately before each rename and checks its writes afterward. This is **not** a two-file atomic filesystem operation or a filesystem compare-and-swap against non-cooperating writers: another process can still change a file between the final check and rename. Do not run other writers against these files concurrently.
+
+The ownership evidence a preview binds is scoped to the file it writes: its destination, its target definition and registration, the gentle-ai version and `~/.gentle-ai/state.json` that govern every carrier, and every evidence diagnostic without a path. Claims, file snapshots and diagnostics about *other* agents' instruction files (another gentle-ai carrier such as `~/.codex/AGENTS.md` when writing `~/.claude/CLAUDE.md`) are left out, so applying one target does not invalidate a pending preview of another. Blocking evidence anywhere still refuses, because preflight decides on the full evidence before it is narrowed, and the lock-time write boundary rechecks the full manager evidence.
+
+#### Symlinked destinations
+
+A destination that is a symbolic link (for example `~/.claude/CLAUDE.md` pointing into a dotfiles repository) is resolved once, at preview. The preview binds both the link (its path and link text) and the resolved file's identity and bytes; apply and undo write the resolved file in place with an atomic replace in its own directory and leave the link itself untouched. Apply and undo refuse, naming the link, when it no longer has the reviewed link text or no longer resolves to the bound file; a changed resolved file is ordinary destination drift. These links keep refusing with a precise reason, in preview and in `guide --check` alike: a dangling link, a link to something other than a regular file, a hard-linked resolved file (`nlink` not 1, since an in-place write would change every name), a chain with any hop or its final file outside the home directory, and a loop (`ELOOP`). `guide --check` classifies a usable link by the resolved file's bytes and names the link in its reason.
 
 If the second step fails, Gentlesmith independently attempts to compensate both resources. After a crash or incomplete compensation, it retains a sealed transaction journal and exact backups under `$GENTLESMITH_HOME/transactions/profile-v1/<target>/` and refuses another apply for that target. Inspect the files, then run `gentlesmith v1 recover --target <target> --apply`. Recovery verifies the journal/backup hashes and current regular-file identities, restores only resources still matching the transaction's intended bytes or their original bytes, and leaves third-party changes untouched. It retains evidence and fails if verification or any restoration fails; resolve those changes manually before retrying recovery. After recovery, preview again for a new hash.
 
@@ -460,7 +466,7 @@ gentlesmith adopt --target claude --json           # draft from the region inter
 - Text outside every managed region (for example notes between our region and the first gentle-ai region) stays untouched and is reported in `adoption.unmanaged` and `laterSteps`; taking it over is a later, separate step.
 - It refuses and writes nothing for two Gentlesmith regions, malformed markers, a file with only foreign regions, an empty region, markers that do not sit on their own lines, or a literal gentle-ai marker inside the region.
 
-`target add --from-existing [<template>]` registers only `managed-block`/`prepend` built-in templates. The built-in `opencode` template deploys `opencode.json` in `opencode-agent` mode, so earlier output in `~/.config/opencode/AGENTS.md` has no matching template yet and is not detected.
+`target add --from-existing [<template>]` registers only `managed-block`/`prepend` built-in templates. Only a missing destination counts as holding no output: one that exists but cannot be read (for example `EACCES` or `ELOOP`) is listed with its path and errno, nothing is installed for it, and the command exits non-zero. The built-in `opencode` template deploys `opencode.json` in `opencode-agent` mode and is never registered this way. OpenCode's global rules file `~/.config/opencode/AGENTS.md` (loaded before every workspace `AGENTS.md`) has its own `prepend` template, `opencode-agents`: earlier output there is detected, and hand-written or legacy content is adopted, applied and undone like `claude` or `codex`.
 
 #### Change content after adopting
 
@@ -495,6 +501,7 @@ manual inspection. Identity drift is refused rather than overwritten.
 Undo recognizes a supported instruction filename in the same canonical directory,
 including directory aliases such as macOS `/var` and `/private/var`. It does not
 follow a filename symlink to grant recognition to an unrelated destination.
+For a symlinked destination, recognition uses the configured link path, not the file it resolved to.
 Recognition alone is not ownership or write authority: the existing exact
 transaction, registration, filesystem identity, content, and drift checks still
 apply before restoration.

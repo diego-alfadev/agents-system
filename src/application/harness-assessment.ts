@@ -89,6 +89,7 @@ export interface FailedAssessmentInput {
   model?: string;
   error: string;
   partialProposal?: AgentProposal;
+  incompleteProposal?: boolean;
 }
 
 export async function runHarnessAssessment(
@@ -296,9 +297,17 @@ export function validateStructuredAssessment(
   return warnings;
 }
 
+// A sentence ends at terminal punctuation followed by whitespace, so the dot in
+// ".last-rendered" or "codex.md" never splits the preview name from its claim.
 function claimsRenderedPreviewIsLive(block: string): boolean {
-  if (!/\.last-rendered/i.test(block)) return false;
-  return /\b(?:is|are|was|were|shows?\s+\w+\s+is)\s+(?:the\s+)?(?:current\s+)?(?:live|active|applied)\b/i.test(block);
+  return block.split(/(?<=[.!?])\s+|[;\n]/).some((sentence) => {
+    if (!/\.last-rendered/i.test(sentence)) return false;
+    for (const match of sentence.matchAll(/\b(?:live|active|applied)\b/gi)) {
+      const clause = sentence.slice(0, match.index).split(/[.;:!?\n]|,\s*(?:but|while|whereas)\b/i).pop() ?? "";
+      if (!/\b(?:not|never|no)\b|n't\b/i.test(clause)) return true;
+    }
+    return false;
+  });
 }
 
 export function buildHarnessAssessmentPrompt(
@@ -538,7 +547,7 @@ export async function writeFailedAssessmentBundle(
   await writeFile(files.prompt, input.prompt + "\n", "utf8");
   const proposalContent = input.partialProposal?.content
     ? [
-        "# Invalid assessment proposal",
+        input.incompleteProposal ? "# Incomplete assessment proposal" : "# Invalid assessment proposal",
         "",
         input.partialProposal.content,
         "",
