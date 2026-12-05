@@ -1,0 +1,21 @@
+{
+  "intent": {
+    "believedCurrentState": "A scattered Jarvis-like setup",
+    "desiredState": "A portable operating partner with explicit behavior and selected tools",
+    "boundaries": ["No live writes", "No secret values"],
+    "includeProfileSuggestions": false
+  },
+  "scan": {
+    "cwd": "/fixture/workspace",
+    "homeDir": "/fixture/home",
+    "candidates": [{"path":"/fixture/home/.codex/AGENTS.md","kind":"personal-system","confidence":"high","recommended":true,"reason":"sanitized frozen source","notes":[],"sections":{"import":1,"exclude":0,"review":0,"items":[]}}],
+    "capabilities": [
+      {"id":"context7","kind":"mcp","target":"claude","sourcePath":"/fixture/home/.claude/context7.json","status":"detected"},
+      {"id":"context7","kind":"mcp","target":"codex","sourcePath":"/fixture/home/.codex/config.toml","status":"detected"},
+      {"id":"engram","kind":"mcp","target":"codex","sourcePath":"/fixture/home/.codex/config.toml","status":"detected"}
+    ],
+    "skills": [{"name":"cognitive-doc-design","source":"codex","root":"/fixture/home/.codex/skills","path":"/fixture/home/.codex/skills/cognitive-doc-design/SKILL.md","ownership":"external","provider":"fixture"}],
+    "warnings": [],
+    "nextAction": {"kind":"browse-manual","command":"gentlesmith browse","note":"Frozen fixture."}
+  }
+}

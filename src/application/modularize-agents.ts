@@ -1,4 +1,10 @@
-import { assimilateAgentsMarkdown, writeAssimilatedProfileBundle } from "../importers/profile-assimilator";
+import {
+  assimilateAgentsMarkdown,
+  commitAssimilatedProfilePlan,
+  planAssimilatedProfileBundle,
+  type AssimilatedProfileBundle,
+  type AssimilatedProfileWritePlan,
+} from "../importers/profile-assimilator";
 import type { ArtifactType, Privacy } from "../domain/artifact";
 import type { ProfileCapabilityRef } from "../domain/profile";
 
@@ -43,7 +49,20 @@ export interface ModularizeAgentsResult {
   };
 }
 
+export interface ModularizeAgentsPlan {
+  bundle: AssimilatedProfileBundle;
+  writePlan: AssimilatedProfileWritePlan;
+  result: ModularizeAgentsResult;
+}
+
 export async function modularizeAgentsProfile(input: ModularizeAgentsInput): Promise<ModularizeAgentsResult> {
+  const plan = await planModularizeAgentsProfile(input);
+  return input.dryRun ? plan.result : commitModularizedAgentsProfile(plan);
+}
+
+export async function planModularizeAgentsProfile(
+  input: ModularizeAgentsInput,
+): Promise<ModularizeAgentsPlan> {
   const profileName = normalizeOptionalProfileName(input.profileName);
   const targetName = input.targetName;
   const bundle = await assimilateAgentsMarkdown({
@@ -54,15 +73,30 @@ export async function modularizeAgentsProfile(input: ModularizeAgentsInput): Pro
     capabilities: input.capabilities,
   });
 
-  if (!input.dryRun) await writeAssimilatedProfileBundle(bundle);
+  const writePlan = planAssimilatedProfileBundle(bundle);
+  return { bundle, writePlan, result: summarize(bundle, input, false) };
+}
 
+export async function commitModularizedAgentsProfile(
+  plan: ModularizeAgentsPlan,
+): Promise<ModularizeAgentsResult> {
+  await commitAssimilatedProfilePlan(plan.writePlan);
+  return { ...plan.result, wroteFiles: true };
+}
+
+function summarize(
+  bundle: AssimilatedProfileBundle,
+  input: ModularizeAgentsInput,
+  wroteFiles: boolean,
+): ModularizeAgentsResult {
+  const targetName = input.targetName;
   return {
     profileName: bundle.manifest.name,
     sourcePath: input.sourcePath,
     outDir: input.outDir,
     manifestPath: bundle.manifestPath,
     targetName,
-    wroteFiles: !input.dryRun,
+    wroteFiles,
     artifacts: bundle.artifacts.map((artifact) => ({
       ref: artifact.ref,
       path: artifact.path,
@@ -83,9 +117,7 @@ export async function modularizeAgentsProfile(input: ModularizeAgentsInput): Pro
       exportPublic: `gentlesmith export --profile ${bundle.manifestPath} --public`,
       ...(targetName ? {
         addTarget: `gentlesmith target add ${targetName}`,
-        bindTarget: `gentlesmith target set-profile ${targetName} ${bundle.manifestPath}`,
-        previewSync: `gentlesmith sync --target ${targetName}`,
-        applySync: `gentlesmith sync --target ${targetName} --apply`,
+        previewTarget: `gentlesmith v1 preview --profile ${bundle.manifestPath} --target ${targetName} --json`,
       } : {}),
     },
   };

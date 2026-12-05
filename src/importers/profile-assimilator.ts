@@ -1,9 +1,17 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, open, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, open } from "node:fs/promises";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { stringify as stringifyYAML } from "yaml";
 import type { ArtifactDocument, ArtifactType } from "../domain/artifact";
+import { inspectManagedRegions } from "../domain/managed-regions";
+import type { OwnershipClaim } from "../domain/ownership";
 import type { ProfileCapabilityRef, ProfileManifestV1 } from "../domain/profile";
+import {
+  readStableImportSource,
+  verifyImportSourceSnapshot,
+  type ImportSourceSnapshot,
+} from "../adapters/import-source-file";
 import { catalogAgentsMarkdown } from "./agents-cataloger";
 
 export interface AssimilateAgentsOptions {
@@ -22,6 +30,7 @@ export interface AssimilatedArtifact {
 }
 
 export interface AssimilatedProfileBundle {
+  source?: ImportSourceSnapshot;
   manifest: ProfileManifestV1;
   manifestPath: string;
   manifestContent: string;
@@ -30,10 +39,30 @@ export interface AssimilatedProfileBundle {
   warnings: string[];
 }
 
+export interface AssimilatedProfileWriteIntent {
+  path: string;
+  content: string;
+  sha256: string;
+  claim: OwnershipClaim;
+}
+
+export interface AssimilatedProfileWritePlan {
+  bundle: AssimilatedProfileBundle;
+  source?: ImportSourceSnapshot;
+  writes: readonly AssimilatedProfileWriteIntent[];
+}
+
 export async function assimilateAgentsMarkdown(
   options: AssimilateAgentsOptions,
 ): Promise<AssimilatedProfileBundle> {
-  const source = await readFile(options.sourcePath, "utf8");
+  const { content: source, snapshot } = await readStableImportSource(options.sourcePath);
+  const inspection = inspectManagedRegions(source);
+  if (inspection.classification === "malformed") {
+    const details = inspection.diagnostics
+      .map(({ code, line, column }) => `${code} at ${line}:${column}`)
+      .join(", ");
+    throw new Error(`Refusing to assimilate malformed managed regions from ${options.sourcePath}: ${details}`);
+  }
   const catalog = catalogAgentsMarkdown(source);
   if (catalog.artifacts.length === 0) {
     throw new Error(`No AGENTS.md sections found to assimilate: ${options.sourcePath}`);
@@ -73,6 +102,7 @@ export async function assimilateAgentsMarkdown(
   };
 
   return {
+    source: snapshot,
     manifest,
     manifestPath: join(options.outDir, "gentlesmith.profile.yaml"),
     manifestContent: stringifyProfileManifest(manifest),
@@ -82,8 +112,44 @@ export async function assimilateAgentsMarkdown(
   };
 }
 
-export async function writeAssimilatedProfileBundle(bundle: AssimilatedProfileBundle): Promise<void> {
-  const targets = [bundle.manifestPath, ...bundle.artifacts.map((artifact) => artifact.path)];
+export function planAssimilatedProfileBundle(
+  bundle: AssimilatedProfileBundle,
+): AssimilatedProfileWritePlan {
+  const entries = [
+    { path: bundle.manifestPath, content: bundle.manifestContent },
+    ...bundle.artifacts.map(({ path, content }) => ({ path, content })),
+  ];
+  return {
+    bundle,
+    source: bundle.source,
+    writes: entries.map((entry, index) => ({
+      ...entry,
+      sha256: createHash("sha256").update(entry.content).digest("hex"),
+      claim: {
+        claimId: `import-output:${index}`,
+        ownerId: "gentlesmith",
+        resourceId: entry.path,
+        ancestorResourceIds: [`directory:${dirname(bundle.manifestPath)}`],
+        mode: "whole-file",
+      },
+    })),
+  };
+}
+
+export async function commitAssimilatedProfilePlan(
+  plan: AssimilatedProfileWritePlan,
+): Promise<void> {
+  const writes = plan.writes.map(({ path, content, sha256 }) => ({ path, content, sha256 }));
+  const rootDir = dirname(plan.bundle.manifestPath);
+  for (const write of writes) {
+    const actualHash = createHash("sha256").update(write.content).digest("hex");
+    if (actualHash !== write.sha256) {
+      throw new Error(`Import plan content changed after planning: ${write.path}`);
+    }
+  }
+
+  if (plan.source) await verifyImportSourceSnapshot(plan.source);
+  const targets = writes.map(({ path }) => path);
   const existing = [];
   for (const target of targets) {
     if (await pathExistsEvenDangling(target)) existing.push(target);
@@ -92,18 +158,20 @@ export async function writeAssimilatedProfileBundle(bundle: AssimilatedProfileBu
     throw new Error(`Refusing to overwrite existing profile files: ${existing.join(", ")}`);
   }
 
-  const rootDir = dirname(bundle.manifestPath);
   for (const target of targets) await assertNoSymlinkAncestors(rootDir, target);
 
   await mkdir(rootDir, { recursive: true });
-  for (const artifact of bundle.artifacts) {
-    await mkdir(dirname(artifact.path), { recursive: true });
+  for (const write of writes) {
+    await mkdir(dirname(write.path), { recursive: true });
   }
 
-  await writeFileNew(bundle.manifestPath, bundle.manifestContent);
-  for (const artifact of bundle.artifacts) {
-    await writeFileNew(artifact.path, artifact.content);
+  for (const write of writes) {
+    await writeFileNew(write.path, write.content);
   }
+}
+
+export async function writeAssimilatedProfileBundle(bundle: AssimilatedProfileBundle): Promise<void> {
+  await commitAssimilatedProfilePlan(planAssimilatedProfileBundle(bundle));
 }
 
 async function assertNoSymlinkAncestors(rootDir: string, targetPath: string): Promise<void> {

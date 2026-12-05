@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { detectCapabilities, type CapabilityCandidate } from "./detect-capabilities";
 import { discoverSkills, type SkillHit } from "./discover-skills";
 import { isGeneratedAgentOutput } from "../domain/generated-output";
+import { inspectManagedRegions, type ManagedClassification } from "../domain/managed-regions";
 import { catalogAgentsMarkdown } from "../importers/agents-cataloger";
 
 export type SourceKind = "personal-system" | "project-overlay" | "generated" | "unknown";
@@ -27,6 +28,7 @@ export interface SourceSectionSummary {
 export interface SourceCandidate {
   path: string;
   kind: SourceKind;
+  managedClassification?: ManagedClassification;
   confidence: ScanConfidence;
   recommended: boolean;
   reason: string;
@@ -125,6 +127,7 @@ export async function scanAgentSetup(input: ScanSetupInput = {}): Promise<ScanSe
 function markRecommendedSource(candidates: SourceCandidate[]): SourceCandidate[] {
   const recommended = candidates.find((candidate) =>
     candidate.kind === "personal-system" &&
+    ["unmanaged", "mixed-safe"].includes(candidate.managedClassification ?? "unmanaged") &&
     candidate.confidence === "high" &&
     candidate.sections.import > 0
   );
@@ -154,9 +157,26 @@ function buildNextAction(candidates: SourceCandidate[]): ScanNextAction {
 }
 
 function classifySource(path: string, source: string, roots: { cwd: string; homeDir: string }): SourceCandidate {
+  const inspection = inspectManagedRegions(source);
   const generated = isGeneratedAgentOutput(source);
   const personal = isKnownPersonalPath(path, roots.homeDir);
   const project = isInside(path, roots.cwd) && ["AGENTS.md", "CLAUDE.md"].includes(basename(path));
+
+  if (inspection.classification === "malformed") {
+    const kind: SourceKind = generated ? "generated" : personal ? "personal-system" : project ? "project-overlay" : "unknown";
+    const confidence: ScanConfidence = generated || personal ? "high" : project ? "medium" : "low";
+    return {
+      path,
+      kind,
+      managedClassification: inspection.classification,
+      confidence,
+      recommended: false,
+      reason: "contains malformed managed regions",
+      notes: inspection.diagnostics.map(({ code, line, column }) => `${code} at ${line}:${column}`),
+      sections: countSections([]),
+    };
+  }
+
   const catalog = catalogAgentsMarkdown(source);
   const sections: SourceSectionSummary[] = [
     ...catalog.artifacts.map((artifact) => ({
@@ -180,6 +200,7 @@ function classifySource(path: string, source: string, roots: { cwd: string; home
     return {
       path,
       kind: "generated",
+      managedClassification: inspection.classification,
       confidence: "high",
       recommended: false,
       reason: "contains Gentlesmith/gentle-ai managed markers",
@@ -192,10 +213,16 @@ function classifySource(path: string, source: string, roots: { cwd: string; home
     return {
       path,
       kind: "personal-system",
+      managedClassification: inspection.classification,
       confidence: "high",
       recommended: false,
       reason: "known global agent instructions location",
-      notes: catalog.skipped.length > 0 ? ["Some transient-looking sections would be excluded by default."] : [],
+      notes: [
+        ...(inspection.topLevelSpans.length > 0 ? ["Managed regions will be excluded from import."] : []),
+        ...(catalog.skipped.some(({ reason }) => reason.startsWith("looks like session"))
+          ? ["Some transient-looking sections would be excluded by default."]
+          : []),
+      ],
       sections: countSections(sections),
     };
   }
@@ -204,6 +231,7 @@ function classifySource(path: string, source: string, roots: { cwd: string; home
     return {
       path,
       kind: "project-overlay",
+      managedClassification: inspection.classification,
       confidence: "medium",
       recommended: false,
       reason: "agent instructions file inside the current workspace",
@@ -215,6 +243,7 @@ function classifySource(path: string, source: string, roots: { cwd: string; home
   return {
     path,
     kind: "unknown",
+    managedClassification: inspection.classification,
     confidence: "low",
     recommended: false,
     reason: "not in a known personal/system or project overlay location",
