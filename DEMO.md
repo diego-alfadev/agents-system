@@ -1,204 +1,41 @@
-# Gentlesmith demo
+# Gentlesmith beta demo
 
-Short demo script for showing Gentlesmith to a teammate or gentle-ai maintainer.
+Demonstrate the current public-beta path: **scan → import → inspect → preview → hash-bound apply**. Gentlesmith composes user behavior; Gentle AI continues to own agent infrastructure.
 
-Goal: demonstrate that Gentlesmith safely drafts, reviews, exports, and switches agent profiles without replacing gentle-ai.
+## Prepare
 
-## 0. Mental model
+Use a disposable home or a machine whose selected target you are authorized to change. Do not use this demo to overwrite a live harness without reviewing its preview and rollback path.
 
-```text
-gentle-ai     = installs/configures the agent ecosystem
-gentlesmith   = composes and switches user profiles
-OpenCode      = can select Gentlesmith profiles as agents
-```
-
-Golden flow:
+From the checkout, invoke `bun run bin/distribute.ts` in place of `gentlesmith` if a package has not yet been published. The commands below use `gentlesmith` for readability.
 
 ```bash
-gentlesmith forge debugger
-gentlesmith export --profile debugger
-gentlesmith apply debugger
-gentlesmith apply debugger --apply
+gentlesmith scan
+gentlesmith import demo
+gentlesmith init
+gentlesmith target list
 ```
 
-`apply` chooses a profile. `sync` renders whatever profiles are already bound to targets.
+`import` writes a Profile v1 draft under `.gentlesmith-v1-draft-demo/`. Choose a target actually listed by `target list`; `codex` below is an example only. If the target is template-only, install just its metadata with `gentlesmith target add codex`.
 
-## 1. Safe clean start
-
-Use this when the machine may have an old pre-release runtime:
+## Review and apply one target
 
 ```bash
-[ -d ~/.gentlesmith ] && mv ~/.gentlesmith ~/.gentlesmith.backup.$(date +%Y%m%d-%H%M%S)
+gentlesmith v1 inspect --profile .gentlesmith-v1-draft-demo/gentlesmith.profile.yaml
+TARGET=codex
+gentlesmith v1 preview --profile .gentlesmith-v1-draft-demo/gentlesmith.profile.yaml --target "$TARGET" --json
 ```
 
-This does not delete anything. It moves the old runtime aside so the current forge flow can bootstrap cleanly.
+Choose an enabled `managed-block` or `prepend` target. The preview must report empty `conflicts` and a `previewHash`; otherwise stop. Review the destination and binding changes, then explicitly authorize and run the **fully populated** `nextAction` emitted by the preview. Do not type a placeholder hash. Re-preview if any source, binding, or destination changes.
 
-If the old runtime had useful personal fragments or env notes, keep the backup until after reviewing the new profile.
+Profile v1 apply creates a backup and transaction journal. If a transaction remains pending, inspect and use `gentlesmith v1 recover --target "$TARGET" --apply` only after reviewing the recovery state. Do not interpret recovery as a general undo command.
 
-## 2. Install the beta
+## What to show
 
-```bash
-bun add -g gentlesmith@beta
-# or
-pnpm add -g gentlesmith@beta
-gentlesmith help
-```
+1. `scan` identifies the source without modifying it.
+2. `import` creates a portable, reviewable draft.
+3. `v1 inspect` exposes resources and portability warnings.
+4. `v1 preview --json` shows conflicts, intended changes, a hash, and one exact next action.
+5. An authorized apply changes only the selected target binding and destination; backup/recovery remain available.
+6. `export --profile <manifest.yaml>` packages the reviewed profile separately from deployment.
 
-Development from a local checkout remains possible with `bun link`, but the demo should use the published package.
-
-## 3. Forge a profile draft
-
-For the first demo, create a reviewable debugger draft from the Jarvis baseline:
-
-```bash
-gentlesmith forge debugger
-```
-
-This writes a handoff bundle under:
-
-```text
-~/.gentlesmith/forges/<timestamp-debugger>/
-├── handoff.md
-├── context.json
-├── README.md
-└── sources/
-```
-
-Give `handoff.md` to the active coding agent. The agent does not need to know the Gentlesmith repo: the bundle explains what to write under `~/.gentlesmith`.
-
-For a machine-specific profile, tell the agent:
-
-```text
-Use the Gentlesmith forge bundle to create or refine ~/.gentlesmith/profiles/debugger.yaml.
-Keep env/toolchain assumptions local. Prefer compact fragments. Do not sync --apply automatically.
-```
-
-## 4. Review from the cockpit
-
-```bash
-gentlesmith browse
-```
-
-Demo the natural actions:
-
-- `Forge profile draft`
-- `Review latest bundle`
-- `Export / review profile`
-- `Preview / apply profile switch`
-
-The point is not the final TUI polish yet. The point is the product shape: profiles are created, reviewed, exported, and activated from one workbench.
-
-## 5. Preview before applying
-
-```bash
-gentlesmith apply debugger
-```
-
-Expected behavior:
-
-- previews switching enabled targets to `debugger`;
-- writes review previews under `~/.gentlesmith/.last-rendered`;
-- does **not** write final agent files without `--apply`.
-
-Then write it:
-
-```bash
-gentlesmith apply debugger --apply
-```
-
-Switch back:
-
-```bash
-gentlesmith apply jarvis --apply
-```
-
-## 6. OpenCode behavior
-
-If OpenCode is installed, Gentlesmith syncs local profiles as selectable primary agents:
-
-```text
-agent.gentlesmith-jarvis
-agent.gentlesmith-debugger
-```
-
-`apply debugger --apply` sets:
-
-```json
-{
-  "default_agent": "gentlesmith-debugger"
-}
-```
-
-Important boundary:
-
-- `sync` preserves non-Gentlesmith `default_agent` values such as `gentle-orchestrator`;
-- `apply` intentionally switches the active OpenCode default;
-- Gentlesmith only owns `agent.gentlesmith-*` keys.
-
-## 7. Export for review or sharing
-
-```bash
-gentlesmith export --profile debugger
-```
-
-Exports are catalogable artifacts. They can represent a local profile, a sub-agent profile, a framework agent profile, or a future marketplace entry.
-
-Look for:
-
-```text
-~/.gentlesmith/exports/<timestamp-debugger>/
-├── catalog.json
-├── profile.yaml
-├── profile.json
-├── source-fragments/
-├── summary.md
-└── CHANGELOG.md
-```
-
-Rendered outputs and diffs appear only when installed targets currently bind to that profile.
-
-## 8. What to show in 10 minutes
-
-1. `gentlesmith forge debugger`
-2. Open the generated `handoff.md`
-3. Explain that the agent can use the bundle without repo context
-4. `gentlesmith export --profile debugger`
-5. `gentlesmith apply debugger` as dry-run
-6. `gentlesmith apply debugger --apply`
-7. Show OpenCode `agent.gentlesmith-*` entries if present
-8. Switch back with `gentlesmith apply jarvis --apply`
-
-## 9. Troubleshooting
-
-Check which binary is running:
-
-```bash
-which gentlesmith
-gentlesmith help
-```
-
-Refresh the published beta install:
-
-```bash
-bun add -g gentlesmith@beta
-which gentlesmith
-gentlesmith help
-```
-
-If an old runtime pollutes the demo, back it up:
-
-```bash
-[ -d ~/.gentlesmith ] && mv ~/.gentlesmith ~/.gentlesmith.backup.$(date +%Y%m%d-%H%M%S)
-gentlesmith forge
-```
-
-Do not delete the backup until personal fragments/env notes have been reviewed.
-
-## 10. What Gentlesmith is not yet
-
-- Not a replacement for gentle-ai.
-- Not a skill builder.
-- Not a hidden model runtime.
-- Not yet a direct gentle-ai bridge/TUI transport.
-
-For now, the handoff bundle is the bridge: explicit, reviewable, and agent-agnostic.
+The old root `sync --apply`, root `apply --apply`, `target set-profile`, `target purge`, and Browse apply actions are not beta deployment routes. Read-only `sync` remains for low-level preview/export. Per-fragment and OpenCode deployment are unsupported until a preview-linked transaction exists for them.

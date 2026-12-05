@@ -1,11 +1,16 @@
 #!/usr/bin/env bun
 
-import { join } from "node:path";
-import { assertImportableSource } from "../src/application/import-source";
-import { modularizeAgentsProfile, type ModularizeAgentsResult } from "../src/application/modularize-agents";
+import { dirname, join } from "node:path";
+import { inspectImportableSource } from "../src/application/import-source";
+import {
+  commitModularizedAgentsProfile,
+  planModularizeAgentsProfile,
+  type ModularizeAgentsResult,
+} from "../src/application/modularize-agents";
 import { scanAgentSetup, type CapabilityCandidate } from "../src/application/scan-setup";
+import { authorizeImportOwnershipOverride } from "../src/adapters/file-ownership-audit";
 import type { ProfileCapabilityRef } from "../src/domain/profile";
-import { resolveUserPath } from "./runtime";
+import { resolveRuntimePaths, resolveUserPath } from "./runtime";
 
 interface ImportArgs {
   name?: string;
@@ -14,28 +19,87 @@ interface ImportArgs {
   target?: string;
   dryRun: boolean;
   force: boolean;
+  ownershipOverride?: string;
+  overrideReason?: string;
   json: boolean;
 }
 
+const DEFAULT_PROFILE_NAME = "imported";
+
+const IMPORT_USAGE = `Usage: gentlesmith import [name] [--source <path>] [--out <draft-dir>] [--target <name>] [--dry-run] [--json]
+  name, --name <name> default "${DEFAULT_PROFILE_NAME}"
+  --source <path>     instructions file to import (default: the recommended scanned source)
+  --from-agents <path> alias of --source
+  --out <draft-dir>   draft directory (default: .gentlesmith-v1-draft-<name>)
+  --target <name>     include detected capabilities and preview guidance for one target
+  --dry-run           preview without writing a draft or audit receipt
+  --json              machine-readable summary
+  --ownership-override <claim-id>@<sha256> --override-reason <reason>
+                      explicit audited exception for generated sources`;
+
 export async function runImport(args = process.argv.slice(3)): Promise<void> {
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(IMPORT_USAGE);
+    return;
+  }
   const parsed = parseImportArgs(args);
-  const profileName = normalizeProfileName(parsed.name ?? "jarvis");
+  const profileName = normalizeProfileName(parsed.name ?? DEFAULT_PROFILE_NAME);
   const explicitSourcePath = parsed.source ? resolveUserPath(parsed.source) : undefined;
   const scan = await scanAgentSetup({ extraPaths: explicitSourcePath ? [explicitSourcePath] : [] });
   const sourcePath = explicitSourcePath ?? recommendedSourcePath(scan);
-  await assertImportableSource({ scan, sourcePath, force: parsed.force });
   const outDir = resolveUserPath(parsed.out ?? `.gentlesmith-v1-draft-${slugify(profileName)}`);
   const targetName = parsed.target;
   const capabilities = targetName ? profileCapabilitiesForTarget(scan.capabilities, targetName) : [];
 
-  const result = await modularizeAgentsProfile({
+  const source = await inspectImportableSource({ scan, sourcePath });
+  if (parsed.force) {
+    throw new Error("--force cannot bypass import ownership. Use the claim-bound audited override shown by the command.");
+  }
+  const hasOverride = Boolean(parsed.ownershipOverride || parsed.overrideReason);
+  if (source.disposition === "safe" && hasOverride) {
+    throw new Error("Ownership override was supplied for a source that does not require one.");
+  }
+  if (source.disposition !== "safe" && (!parsed.ownershipOverride || !parsed.overrideReason)) {
+    throw new Error([
+      source.disposition === "generated"
+        ? `Refusing to import generated agent output: ${sourcePath}`
+        : `Refusing to import foreign-only managed agent output: ${sourcePath}`,
+      "Review it, then rerun with:",
+      `  --ownership-override ${source.claim!.claimId}@${source.snapshot.sha256}`,
+      "  --override-reason \"why this generated source should be assimilated\"",
+    ].join("\n"));
+  }
+  const plan = await planModularizeAgentsProfile({
     sourcePath,
     outDir,
     profileName: slugify(profileName),
     targetName,
     capabilities,
-    dryRun: parsed.dryRun,
   });
+  const plannedSource = plan.writePlan.source;
+  if (!plannedSource || plannedSource.path !== source.snapshot.path
+    || plannedSource.sha256 !== source.snapshot.sha256
+    || plannedSource.identityKey !== source.snapshot.identityKey) {
+    throw new Error(`Import source changed between inspection and planning: ${sourcePath}`);
+  }
+  let receiptPath: string | undefined;
+  if (source.disposition !== "safe") {
+    const paths = resolveRuntimePaths();
+    const authorization = await authorizeImportOwnershipOverride({
+      token: parsed.ownershipOverride!,
+      reason: parsed.overrideReason!,
+      claim: source.claim!,
+      source: source.snapshot,
+      auditRoot: join(paths.runtimeHome, "audit", "ownership-overrides"),
+      trustedRoot: dirname(paths.runtimeHome),
+      persist: !parsed.dryRun,
+    });
+    receiptPath = authorization.path;
+  }
+  const committed = parsed.dryRun ? plan.result : await commitModularizedAgentsProfile(plan);
+  const result = receiptPath
+    ? { ...committed, warnings: [...committed.warnings, `Ownership override receipt: ${receiptPath}`] }
+    : committed;
 
   if (parsed.json) {
     console.log(JSON.stringify(importSummary(result), null, 2));
@@ -45,14 +109,33 @@ export async function runImport(args = process.argv.slice(3)): Promise<void> {
   console.log(renderImportResult(result));
 }
 
-function parseImportArgs(args: string[]): ImportArgs {
+const VALUE_FLAGS = ["--name", "--source", "--from-agents", "--out", "--target", "--ownership-override", "--override-reason"] as const;
+type ValueFlag = typeof VALUE_FLAGS[number];
+
+export function parseImportArgs(args: string[]): ImportArgs {
+  const values = new Map<ValueFlag, string>();
+  const positionals: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    const flag = VALUE_FLAGS.find((candidate) => arg === candidate || arg.startsWith(`${candidate}=`));
+    if (!flag) {
+      if (!arg.startsWith("-")) positionals.push(arg);
+      continue;
+    }
+    const value = arg === flag ? args[++index] : arg.slice(flag.length + 1);
+    if (!value || value.startsWith("--")) throw new Error(`${flag} requires a value.`);
+    if (values.has(flag)) throw new Error(`${flag} must be supplied only once.`);
+    values.set(flag, value);
+  }
   return {
-    name: readFlag(args, "--name") ?? readPositionalName(args),
-    source: readFlag(args, "--source") ?? readFlag(args, "--from-agents"),
-    out: readFlag(args, "--out"),
-    target: readFlag(args, "--target"),
+    name: values.get("--name") ?? positionals[0],
+    source: values.get("--source") ?? values.get("--from-agents"),
+    out: values.get("--out"),
+    target: values.get("--target"),
     dryRun: args.includes("--dry-run"),
     force: args.includes("--force"),
+    ownershipOverride: values.get("--ownership-override"),
+    overrideReason: values.get("--override-reason"),
     json: args.includes("--json"),
   };
 }
@@ -83,6 +166,7 @@ function profileCapabilitiesForTarget(capabilities: CapabilityCandidate[], targe
 }
 
 function renderImportResult(result: ModularizeAgentsResult): string {
+  const guidance = importGuidance(result);
   const lines = [
     result.wroteFiles ? "gentlesmith import draft written" : "gentlesmith import preview",
     `Profile: ${result.profileName}`,
@@ -114,16 +198,10 @@ function renderImportResult(result: ModularizeAgentsResult): string {
   lines.push(
     "",
     "Next:",
-    `  gentlesmith v1 inspect --profile ${result.manifestPath}`,
-    `  gentlesmith export --profile ${result.manifestPath}`,
-    ...(result.targetName ? [
-      `  gentlesmith target set-profile ${result.targetName} ${result.manifestPath}`,
-      `  gentlesmith sync --target ${result.targetName}`,
-    ] : [
-      "  choose a target when you are ready to apply:",
-      `  gentlesmith target set-profile <target> ${result.manifestPath}`,
-      "  gentlesmith sync --target <target>",
-    ]),
+    `  ${guidance.nextCommands.inspect}`,
+    `  ${guidance.nextCommands.exportReview}`,
+    ...(guidance.nextCommands.previewTarget ? [`  ${guidance.nextCommands.previewTarget}`] : []),
+    `  ${guidance.nextStep}`,
   );
 
   return lines.join("\n");
@@ -141,18 +219,29 @@ function importSummary(result: ModularizeAgentsResult) {
     capabilities: result.capabilities,
     skipped: result.skipped,
     warnings: result.warnings,
-    nextCommands: result.nextCommands,
+    ...importGuidance(result),
   };
 }
 
-function readFlag(args: string[], flag: string): string | undefined {
-  const index = args.indexOf(flag);
-  if (index < 0) return undefined;
-  return args[index + 1];
+function importGuidance(result: ModularizeAgentsResult) {
+  const manifest = quotePosixShellArg(result.manifestPath);
+  const target = result.targetName ? quotePosixShellArg(result.targetName) : undefined;
+  return {
+    nextCommands: {
+      inspect: `gentlesmith v1 inspect --profile ${manifest}`,
+      ...(target ? { render: `gentlesmith v1 render --profile ${manifest} --target ${target}` } : {}),
+      exportReview: `gentlesmith export --profile ${manifest}`,
+      exportPublic: `gentlesmith export --profile ${manifest} --public`,
+      ...(target ? { previewTarget: `gentlesmith v1 preview --profile ${manifest} --target ${target} --json` } : {}),
+    },
+    nextStep: target
+      ? "Review the JSON preview for conflicts, then run its exact nextAction. Do not construct an apply command or rebind manually."
+      : "Choose an installed target in managed-block/prepend mode, then preview this manifest for that target with --json. Review conflicts and run the preview's exact nextAction.",
+  };
 }
 
-function readPositionalName(args: string[]): string | undefined {
-  return args.find((arg) => !arg.startsWith("-"));
+function quotePosixShellArg(value: string): string {
+  return `'${value.replace(/'/g, `'"'"'`)}'`;
 }
 
 function normalizeProfileName(value: string): string {
@@ -168,5 +257,5 @@ function slugify(value: string): string {
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "jarvis";
+    .replace(/^-+|-+$/g, "") || DEFAULT_PROFILE_NAME;
 }

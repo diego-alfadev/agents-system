@@ -72,10 +72,22 @@ interface ProfileV1ExportCatalog {
   capabilities: Array<{
     id: string;
     type: string;
+    provider?: string;
+    ownership?: string;
+    portability?: string;
     privacy: string;
     description: string;
     env: unknown[];
     localPaths: unknown[];
+    targets: string[];
+  }>;
+  skills: Array<{
+    id: string;
+    description?: string;
+    provider?: string;
+    ownership?: string;
+    portability?: string;
+    privacy: string;
     targets: string[];
   }>;
   capabilityMatrix: CapabilityMatrixCell[];
@@ -311,11 +323,23 @@ async function runProfileV1Export(input: { profilePath: string; out?: string; pu
     capabilities: graph.capabilities.map((capability) => ({
       id: capability.id,
       type: capability.type,
+      provider: capability.provider,
+      ownership: capability.ownership,
+      portability: capability.portability,
       privacy: capability.privacy ?? "public",
       description: capability.description,
       env: capability.env ?? [],
       localPaths: capability.localPaths ?? [],
       targets: capability.targets ?? [],
+    })),
+    skills: graph.skills.map((skill) => ({
+      id: skill.id,
+      description: skill.description,
+      provider: skill.provider,
+      ownership: skill.ownership,
+      portability: skill.portability,
+      privacy: skill.privacy ?? "public",
+      targets: skill.targets ?? [],
     })),
     capabilityMatrix,
     portability,
@@ -341,12 +365,33 @@ function renderProfileV1Summary(catalog: ProfileV1ExportCatalog): string {
   lines.push(`- manifest: ${catalog.export.manifest}`);
   lines.push(`- artifacts: ${catalog.artifacts.length}`);
   lines.push(`- capabilities: ${catalog.capabilities.length}`);
+  lines.push(`- skills: ${catalog.skills.length}`);
   lines.push(`- portability: ${catalog.portability.exportable ? "public-exportable" : "blocked for public export"}`, "");
 
   if (catalog.capabilities.length > 0) {
     lines.push("## Capabilities", "");
     for (const capability of catalog.capabilities) {
-      lines.push(`- ${capability.id} [${capability.type}] privacy=${capability.privacy}`);
+      lines.push([
+        `- ${capability.id} [${capability.type}]`,
+        `privacy=${capability.privacy}`,
+        capability.ownership ? `ownership=${capability.ownership}` : undefined,
+        capability.portability ? `portability=${capability.portability}` : undefined,
+        capability.provider ? `provider=${capability.provider}` : undefined,
+      ].filter(Boolean).join(" "));
+    }
+    lines.push("");
+  }
+
+  if (catalog.skills.length > 0) {
+    lines.push("## External skills", "");
+    for (const skill of catalog.skills) {
+      lines.push([
+        `- ${skill.id}`,
+        `privacy=${skill.privacy}`,
+        skill.ownership ? `ownership=${skill.ownership}` : undefined,
+        skill.portability ? `portability=${skill.portability}` : undefined,
+        skill.provider ? `provider=${skill.provider}` : undefined,
+      ].filter(Boolean).join(" "));
     }
     lines.push("");
   }
