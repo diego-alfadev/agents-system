@@ -1,0 +1,53 @@
+{
+  "splice": [
+    {
+      "name": "replace-crlf-unicode-trailing-whitespace-no-final-newline",
+      "placement": "prepend",
+      "sourceBase64": "z4AgcHJlZml4DQogCQ0KPCEtLSBnZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4NCnN0YWxlDQo8IS0tIC9nZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4NCnN1ZmZpeCDwn6uhICA=",
+      "blockBase64": "PCEtLSBnZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4KbmV3IPCfp7EgcGF5bG9hZAo8IS0tIC9nZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4=",
+      "expectedBase64": "z4AgcHJlZml4DQogCQ0KPCEtLSBnZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4KbmV3IPCfp7EgcGF5bG9hZAo8IS0tIC9nZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4NCnN1ZmZpeCDwn6uhICA="
+    },
+    {
+      "name": "prepend-preserves-source-bytes",
+      "placement": "prepend",
+      "sourceBase64": "aHVtYW4g8J+roQ0KbGluZSB0d28gIA==",
+      "blockBase64": "PCEtLSBnZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4KbmV3IPCfp7EgcGF5bG9hZAo8IS0tIC9nZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4=",
+      "expectedBase64": "PCEtLSBnZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4KbmV3IPCfp7EgcGF5bG9hZAo8IS0tIC9nZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4KCmh1bWFuIPCfq6ENCmxpbmUgdHdvICA="
+    },
+    {
+      "name": "replace-legacy-with-canonical-block",
+      "placement": "append",
+      "sourceBase64": "bGVnYWN5IHByZWZpeAo8IS0tIGFnZW50cy1zeXN0ZW06c3RhcnQgcHJvZmlsZT1qYXJ2aXMgLS0+Cm9sZAo8IS0tIGFnZW50cy1zeXN0ZW06ZW5kIC0tPgpsZWdhY3kgc3VmZml4",
+      "blockBase64": "PCEtLSBnZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4KbmV3IPCfp7EgcGF5bG9hZAo8IS0tIC9nZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4=",
+      "expectedBase64": "bGVnYWN5IHByZWZpeAo8IS0tIGdlbnRsZS1haS1vdmVybGF5OmdlbnRsZXNtaXRoIC0tPgpuZXcg8J+nsSBwYXlsb2FkCjwhLS0gL2dlbnRsZS1haS1vdmVybGF5OmdlbnRsZXNtaXRoIC0tPgpsZWdhY3kgc3VmZml4"
+    },
+    {
+      "name": "append-preserves-source-bytes",
+      "placement": "append",
+      "sourceBase64": "aHVtYW4gzrENCmxpbmUgdHdvDQo=",
+      "blockBase64": "PCEtLSBnZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4KbmV3IPCfp7EgcGF5bG9hZAo8IS0tIC9nZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4=",
+      "expectedBase64": "aHVtYW4gzrENCmxpbmUgdHdvDQoKCjwhLS0gZ2VudGxlLWFpLW92ZXJsYXk6Z2VudGxlc21pdGggLS0+Cm5ldyDwn6exIHBheWxvYWQKPCEtLSAvZ2VudGxlLWFpLW92ZXJsYXk6Z2VudGxlc21pdGggLS0+"
+    }
+  ],
+  "rejectedPayloads": [
+    { "name": "gentlesmith-balanced", "payloadBase64": "PCEtLSBnZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4KYm9keQo8IS0tIC9nZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4=" },
+    { "name": "gentlesmith-open", "payloadBase64": "PCEtLSBnZW50bGUtYWktb3ZlcmxheTpnZW50bGVzbWl0aCAtLT4=" },
+    { "name": "gentlesmith-close", "payloadBase64": "PCEtLSAvZ2VudGxlLWFpLW92ZXJsYXk6Z2VudGxlc21pdGggLS0+" },
+    { "name": "gentlesmith-legacy-balanced", "payloadBase64": "PCEtLSBhZ2VudHMtc3lzdGVtOnN0YXJ0IC0tPgpib2R5CjwhLS0gYWdlbnRzLXN5c3RlbTplbmQgLS0+" },
+    { "name": "gentlesmith-legacy-open", "payloadBase64": "PCEtLSBhZ2VudHMtc3lzdGVtOnN0YXJ0IC0tPg==" },
+    { "name": "gentlesmith-legacy-close", "payloadBase64": "PCEtLSBhZ2VudHMtc3lzdGVtOmVuZCAtLT4=" },
+    { "name": "gentle-ai-balanced", "payloadBase64": "PCEtLSBnZW50bGUtYWk6Y3VzdG9tLWFnZW50Om5hbWUgLS0+CmJvZHkKPCEtLSAvZ2VudGxlLWFpOmN1c3RvbS1hZ2VudDpuYW1lIC0tPg==" },
+    { "name": "gentle-ai-open", "payloadBase64": "PCEtLSBnZW50bGUtYWk6Y3VzdG9tLWFnZW50Om5hbWUgLS0+" },
+    { "name": "gentle-ai-close", "payloadBase64": "PCEtLSAvZ2VudGxlLWFpOmN1c3RvbS1hZ2VudDpuYW1lIC0tPg==" },
+    { "name": "synaptic-balanced", "payloadBase64": "PCEtLSBCRUdJTjpTWU5BUFRJQyAtLT4KYm9keQo8IS0tIEVORDpTWU5BUFRJQyAtLT4=" },
+    { "name": "synaptic-open", "payloadBase64": "PCEtLSBCRUdJTjpTWU5BUFRJQyAtLT4=" },
+    { "name": "synaptic-close", "payloadBase64": "PCEtLSBFTkQ6U1lOQVBUSUMgLS0+" },
+    { "name": "synaptic-rules-balanced", "payloadBase64": "PCEtLSBCRUdJTjpTWU5BUFRJQy1SVUxFUyAtLT4KYm9keQo8IS0tIEVORDpTWU5BUFRJQy1SVUxFUyAtLT4=" },
+    { "name": "synaptic-rules-open", "payloadBase64": "PCEtLSBCRUdJTjpTWU5BUFRJQy1SVUxFUyAtLT4=" },
+    { "name": "synaptic-rules-close", "payloadBase64": "PCEtLSBFTkQ6U1lOQVBUSUMtUlVMRVMgLS0+" }
+  ],
+  "acceptedPayloads": [
+    { "name": "human-unicode", "payloadBase64": "SHVtYW4g8J+roSBjb250ZW50Lg0KVHJhaWxpbmcgc3BhY2VzICA=" },
+    { "name": "escaped-example", "payloadBase64": "Jmx0OyEtLSBnZW50bGUtYWk6cGVyc29uYSAtLSZndDs=" }
+  ]
+}
