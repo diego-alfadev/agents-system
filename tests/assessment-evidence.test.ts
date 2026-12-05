@@ -2,10 +2,28 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectAssessmentEnvironmentEvidence } from "../src/application/assessment-evidence";
+import {
+  assessmentEvidenceNeedsRefresh,
+  collectAssessmentEnvironmentEvidence,
+} from "../src/application/assessment-evidence";
 import type { ScanSetupResult } from "../src/application/scan-setup";
 
 describe("assessment environment evidence", () => {
+  test("refreshes persisted evidence that predates ownership classes", () => {
+    expect(assessmentEvidenceNeedsRefresh(undefined)).toBe(true);
+    expect(assessmentEvidenceNeedsRefresh({
+      instructionOwnership: [{ path: "/old" }],
+    } as never)).toBe(true);
+    expect(assessmentEvidenceNeedsRefresh({
+      schemaVersion: 2,
+      instructionOwnership: [{
+        evidenceClass: "live-instruction",
+        personaOwners: [],
+        fileIdentity: "1:1",
+      }],
+    } as never)).toBe(false);
+  });
+
   test("detects competing persona ownership and runtime sources without secret values", async () => {
     const root = await mkdtemp(join(tmpdir(), "gentlesmith-assessment-evidence-"));
     const home = join(root, "home");
@@ -92,6 +110,8 @@ describe("assessment environment evidence", () => {
         name: "jarvis",
         include: ["persona/jarvis", "integrations/engram"],
       });
+      expect(evidence.gentlesmith.profiles[0]).not.toHaveProperty("description");
+      expect(JSON.stringify(evidence)).not.toContain("Portable Jarvis");
       expect(evidence.gentlesmith.targets[0]).toMatchObject({
         resolvedDestination: agentsPath,
         destinationFileIdentity: evidence.instructionOwnership[0].fileIdentity,

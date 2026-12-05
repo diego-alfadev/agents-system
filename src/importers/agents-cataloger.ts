@@ -1,4 +1,5 @@
 import type { ArtifactDocument, ArtifactType } from "../domain/artifact";
+import { inspectManagedRegions, projectImportableMarkdown } from "../domain/managed-regions";
 
 export type CatalogDisposition = "import" | "exclude" | "review";
 
@@ -17,14 +18,18 @@ export interface CatalogSkippedSection {
 interface Section {
   title: string;
   body: string;
-  protectedBlock?: boolean;
 }
 
 export function catalogAgentsMarkdown(source: string): AgentsCatalog {
-  const sections = splitCatalogSections(source);
+  const projection = projectImportableMarkdown(source, inspectManagedRegions(source));
+  const sections = splitCatalogSections(projection.markdown);
   const artifacts: ArtifactDocument[] = [];
-  const skipped: CatalogSkippedSection[] = [];
-  const warnings: string[] = [];
+  const skipped: CatalogSkippedSection[] = projection.excludedSpans.map(({ id, owner }) => ({
+    title: id,
+    disposition: "exclude",
+    reason: `managed ${owner} region excluded from import`,
+  }));
+  const warnings: string[] = skipped.map(({ title }) => `managed region "${title}" excluded from import`);
 
   const usedNames = new Map<string, number>();
 
@@ -66,28 +71,6 @@ function splitCatalogSections(source: string): Section[] {
   let preamble = "";
 
   for (let index = 0; index < lines.length; index += 1) {
-    const protectedStart = /^<!--\s*gentle-ai:([a-z0-9-]+)\s*-->\s*$/.exec(lines[index]);
-    if (protectedStart) {
-      if (!current && preamble.trim().length > 0) {
-        sections.push({ title: "Preamble", body: preamble });
-        preamble = "";
-      }
-      if (current) {
-        sections.push(current);
-        current = null;
-      }
-
-      const blockLines = [lines[index]];
-      const close = new RegExp(`^<!--\\s*/gentle-ai:${escapeRegExp(protectedStart[1])}\\s*-->\\s*$`);
-      while (index + 1 < lines.length) {
-        index += 1;
-        blockLines.push(lines[index]);
-        if (close.test(lines[index])) break;
-      }
-      sections.push(sectionFromProtectedBlock(protectedStart[1], blockLines));
-      continue;
-    }
-
     const heading = /^##\s+(.+?)\s*$/.exec(lines[index]);
     if (heading) {
       if (!current && preamble.trim().length > 0) {
@@ -110,32 +93,9 @@ function splitCatalogSections(source: string): Section[] {
   return sections.filter((section) => section.body.trim().length > 0);
 }
 
-function sectionFromProtectedBlock(markerName: string, blockLines: string[]): Section {
-  let title = humanizeMarker(markerName);
-  let headingIndex = -1;
-  for (const [index, line] of blockLines.entries()) {
-    const heading = /^##\s+(.+?)\s*$/.exec(line) ?? /^#\s+(.+?)\s*$/.exec(line);
-    if (heading) {
-      title = heading[1];
-      headingIndex = index;
-      break;
-    }
-  }
-
-  const bodyLines = headingIndex >= 0
-    ? [...blockLines.slice(0, headingIndex), ...blockLines.slice(headingIndex + 1)]
-    : blockLines;
-
-  return {
-    title,
-    body: bodyLines.join("\n"),
-    protectedBlock: true,
-  };
-}
-
 function classifySection(section: Section): { type: ArtifactType; ambiguous: boolean; disposition: CatalogDisposition; reason: string } {
   const normalized = section.title.toLowerCase().trim();
-  if (!section.protectedBlock && isTransientTitle(normalized)) {
+  if (isTransientTitle(normalized)) {
     return {
       type: "context",
       ambiguous: false,
@@ -182,12 +142,4 @@ function slugify(value: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-}
-
-function humanizeMarker(value: string): string {
-  return value.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

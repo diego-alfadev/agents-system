@@ -63,15 +63,13 @@ gentle-ai owns:
 - `sdd-*`
 - `sdd-orchestrator-*`
 
-gentlesmith may create/update/delete only:
+The OpenCode adapter can plan `agent.gentlesmith-*` entries for review, but OpenCode deployment is unsupported in this beta. A future preview-linked OpenCode transaction would be limited to:
 
 ```text
 agent.gentlesmith-*
 ```
 
-These agents represent rich gentlesmith profiles selectable from OpenCode.
-
-When `gentlesmith apply <profile>` is used, gentlesmith may set:
+Those entries could represent rich Gentlesmith profiles selectable from OpenCode. Only after that transaction exists and the user explicitly authorizes it could Gentlesmith set:
 
 ```json
 {
@@ -79,7 +77,7 @@ When `gentlesmith apply <profile>` is used, gentlesmith may set:
 }
 ```
 
-It must preserve a non-gentlesmith `default_agent` during normal `sync`. This aligns with gentle-ai's external profile manager compatibility path: gentlesmith can manage user profile activation without overwriting gentle-ai orchestrator prompts.
+Read-only `sync` must preserve a non-Gentlesmith `default_agent`. Root `apply --apply` and `sync --apply` are retired; neither may activate an OpenCode profile. Any future adapter must preserve Gentle AI orchestrator prompts and use a reviewable, hash-bound transaction before deployment.
 
 ## Skills
 

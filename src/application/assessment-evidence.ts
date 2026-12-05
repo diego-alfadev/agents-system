@@ -6,6 +6,7 @@ import { parse as parseYaml } from "yaml";
 import type { ScanSetupResult } from "./scan-setup";
 
 export interface AssessmentEnvironmentEvidence {
+  schemaVersion: 2;
   instructionOwnership: Array<{
     path: string;
     evidenceClass: "live-instruction" | "rendered-preview";
@@ -21,7 +22,6 @@ export interface AssessmentEnvironmentEvidence {
     profiles: Array<{
       path: string;
       name?: string;
-      description?: string;
       include: string[];
     }>;
     targets: Array<{
@@ -65,6 +65,7 @@ export async function collectAssessmentEnvironmentEvidence(
   const gentleAiHome = join(scan.homeDir, ".gentle-ai");
 
   return {
+    schemaVersion: 2,
     instructionOwnership: await collectFingerprints(
       scan.candidates.map((candidate) => candidate.path),
       warnings,
@@ -84,6 +85,12 @@ export async function collectAssessmentEnvironmentEvidence(
   };
 }
 
+export function assessmentEvidenceNeedsRefresh(
+  evidence: AssessmentEnvironmentEvidence | undefined,
+): boolean {
+  return evidence?.schemaVersion !== 2;
+}
+
 async function collectProfiles(directory: string, warnings: string[]) {
   const result: AssessmentEnvironmentEvidence["gentlesmith"]["profiles"] = [];
   for (const path of await listFiles(directory, ".yaml", warnings)) {
@@ -92,7 +99,6 @@ async function collectProfiles(directory: string, warnings: string[]) {
       result.push({
         path,
         name: stringValue(parsed.name),
-        description: stringValue(parsed.description),
         include: stringArray(parsed.include),
       });
     } catch (error) {

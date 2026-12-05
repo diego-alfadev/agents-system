@@ -83,8 +83,6 @@ export function buildProfileWorkbenchContext(input: BuildWorkbenchContextInput):
     allowedWrites: defaultAllowedWrites(input.paths),
     verifyCommands: [
       `gentlesmith export --profile ${reviewProfile}`,
-      `gentlesmith apply ${reviewProfile.replace(/^local-/, "")}`,
-      `gentlesmith apply ${reviewProfile.replace(/^local-/, "")} --apply`,
     ],
     discovery: input.discovery,
   };
@@ -183,10 +181,9 @@ After writing runtime-local changes, run or ask the user to run:
 
 \`\`\`bash
 ${context.verifyCommands[0]}
-${context.verifyCommands[1]}
-# only after review:
-${context.verifyCommands[2]}
 \`\`\`
+
+This legacy profile bundle is review-only in the beta. Create a Profile v1 manifest before deployment; for a managed-block/prepend target, review \`gentlesmith v1 preview --json\` and run its exact hash-bound \`nextAction\`.
 `;
 }
 
@@ -276,10 +273,9 @@ After writing runtime-local changes, run or ask the user to run:
 
 \`\`\`bash
 ${context.verifyCommands[0]}
-${context.verifyCommands[1]}
-# only after review:
-${context.verifyCommands[2]}
 \`\`\`
+
+This legacy profile bundle is review-only in the beta. Create a Profile v1 manifest before deployment; for a managed-block/prepend target, review \`gentlesmith v1 preview --json\` and run its exact hash-bound \`nextAction\`.
 `;
 }
 
@@ -299,14 +295,9 @@ Review with:
 
 \`\`\`bash
 ${context.verifyCommands[0]}
-gentlesmith sync
 \`\`\`
 
-Apply only after review:
-
-\`\`\`bash
-gentlesmith apply <profile> --apply
-\`\`\`
+This legacy profile bundle is review-only in the beta. Create a Profile v1 manifest before deployment. For a managed-block/prepend target, run \`gentlesmith v1 preview --json\`, review its conflicts and hash, then execute its exact \`nextAction\`. Per-fragment and OpenCode deployment are unsupported in this beta.
 `;
 }
 
