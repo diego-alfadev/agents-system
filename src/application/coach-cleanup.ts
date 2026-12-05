@@ -195,8 +195,8 @@ function buildSuggestedCommands(brief: ScanBrief): string[] {
   } else {
     commands.push("gentlesmith import jarvis --source <path>");
   }
-  commands.push("gentlesmith target set-profile <target> .gentlesmith-v1-draft-jarvis/gentlesmith.profile.yaml");
-  commands.push("gentlesmith sync --target <target>");
+  commands.push("gentlesmith target add <target>");
+  commands.push("gentlesmith v1 preview --profile .gentlesmith-v1-draft-jarvis/gentlesmith.profile.yaml --target <target> --json");
   return commands;
 }
 
