@@ -1,12 +1,13 @@
 #!/usr/bin/env bun
 
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parse as parseYAML } from "yaml";
 import { resolveUserPath, type RuntimePaths } from "./runtime";
+import { discoverSkills, type SkillHit } from "../src/application/discover-skills";
 
 export interface ToolHit {
   detected: boolean;
@@ -23,12 +24,7 @@ export interface AgentHit {
   reason: string;
 }
 
-export interface SkillHit {
-  name: string;
-  root: string;
-  path: string;
-  source: "opencode" | "codex" | "claude" | "agents" | "skills-sh";
-}
+export type { SkillHit } from "../src/application/discover-skills";
 
 export interface DiscoverySnapshot {
   tools: {
@@ -71,7 +67,7 @@ export async function discoverRuntime(paths: RuntimePaths): Promise<DiscoverySna
     cursor: agentHit("cursor", join(homedir(), ".cursor"), "Cursor config or CLI detected"),
   };
 
-  const skills = await discoverSkills();
+  const skills = await discoverSkills(homedir());
   const recommendations = buildRecommendations(paths, tools, agents, skills);
   return { tools, agents, skills, recommendations };
 }
@@ -98,7 +94,10 @@ function renderDiscoveryMarkdown(snapshot: DiscoverySnapshot): string {
   }
   lines.push("", "## Skills", "");
   if (snapshot.skills.length === 0) lines.push("- none detected");
-  for (const skill of snapshot.skills) lines.push(`- ${skill.name} (${skill.source}) — ${skill.path}`);
+  for (const skill of snapshot.skills) {
+    const provider = skill.provider ? `, provider=${skill.provider}` : "";
+    lines.push(`- ${skill.name} (${skill.source}${provider}) — ${skill.path}`);
+  }
   lines.push("", "## Recommendations", "", "### Fragments", "");
   for (const ref of snapshot.recommendations.fragments) lines.push(`- ${ref}`);
   if (snapshot.recommendations.fragments.length === 0) lines.push("- none");
@@ -182,40 +181,6 @@ async function detectContext7(): Promise<ToolHit> {
     }
   }
   return { detected: false, reason: "Context7 MCP not detected" };
-}
-
-async function discoverSkills(): Promise<SkillHit[]> {
-  const roots: Array<{ source: SkillHit["source"]; root: string }> = [
-    { source: "opencode", root: join(homedir(), ".config/opencode/skills") },
-    { source: "codex", root: join(homedir(), ".codex/skills") },
-    { source: "claude", root: join(homedir(), ".claude/skills") },
-    { source: "agents", root: join(homedir(), ".agents/skills") },
-    { source: "skills-sh", root: join(homedir(), ".skills") },
-  ];
-
-  const out: SkillHit[] = [];
-  const seen = new Set<string>();
-  for (const { source, root } of roots) {
-    if (!existsSync(root)) continue;
-    for (const skill of await collectSkillDirs(root)) {
-      const key = `${source}:${skill.name}:${skill.path}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ source, root, ...skill });
-    }
-  }
-  return out.sort((a, b) => `${a.source}/${a.name}`.localeCompare(`${b.source}/${b.name}`));
-}
-
-async function collectSkillDirs(root: string): Promise<Array<{ name: string; path: string }>> {
-  const out: Array<{ name: string; path: string }> = [];
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-    const skillPath = join(root, entry.name, "SKILL.md");
-    if (existsSync(skillPath)) out.push({ name: entry.name, path: skillPath });
-  }
-  return out;
 }
 
 function buildRecommendations(

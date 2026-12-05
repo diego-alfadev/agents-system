@@ -13,11 +13,13 @@ import {
   saveEngineProfile,
 } from "../src/adapters/file-engine-profile-store";
 import {
+  createCliGenerationEngine,
   discoverCliModels,
   isEngineId,
   listCliGenerationEngines,
 } from "../src/adapters/cli-generation-engine";
 import type { EngineId } from "../src/application/generation-engine";
+import { probeGenerationEngine } from "../src/application/generation-engine";
 import { ensureRuntimeDirs, resolveRuntimePaths } from "./runtime";
 
 export async function runEngine(args: string[]): Promise<void> {
@@ -101,6 +103,15 @@ export async function configureEngineProfile(args: string[] = []): Promise<Engin
     process.stdin.isTTY ? await chooseModel(engine) : undefined
   );
   if (!model) throw new Error("Non-interactive configuration requires --model.");
+
+  console.log("Checking model access...");
+  try {
+    await probeGenerationEngine(createCliGenerationEngine(engine), { model });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Could not verify ${engine}/${model}: ${message}`);
+  }
+  console.log("✓ Model connection verified");
 
   const profile = createEngineProfile({ engine, model, posture });
   await saveEngineProfile(paths.engineProfileFile, profile);

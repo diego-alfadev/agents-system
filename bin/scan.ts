@@ -27,6 +27,7 @@ function renderScanSummary(result: ScanSetupResult): string {
     "gentlesmith — scan",
     `Sources: ${result.candidates.length} found (${personalSources.length} personal, ${generatedSources.length} generated, ${projectSources.length} project)`,
     `Capabilities: ${result.capabilities.length} detected${capabilityTargetSummary(result)}`,
+    skillSummary(result),
     "",
   ];
 
@@ -135,6 +136,20 @@ function renderScanDetails(result: ScanSetupResult): string {
     lines.push("");
   }
 
+  if ((result.skills?.length ?? 0) > 0) {
+    lines.push("Skill inventory:");
+    lines.push(`  ${skillSummary(result).replace(/^Skills:\s*/, "")}`);
+    const providers = new Map<string, number>();
+    for (const skill of result.skills ?? []) {
+      if (!skill.provider) continue;
+      providers.set(skill.provider, (providers.get(skill.provider) ?? 0) + 1);
+    }
+    for (const [provider, count] of Array.from(providers.entries()).sort()) {
+      lines.push(`  ${provider}: ${count} installation(s)`);
+    }
+    lines.push("");
+  }
+
   if (recommended) {
     lines.push("Recommended next step:");
     lines.push(`  ${result.nextAction.command}`);
@@ -173,4 +188,12 @@ function capabilityTargetSummary(result: ScanSetupResult): string {
   const grouped = capabilitiesByTarget(result.capabilities);
   if (grouped.length === 0) return "";
   return ` across ${grouped.map(([target, capabilities]) => `${target}:${capabilities.length}`).join(", ")}`;
+}
+
+function skillSummary(result: ScanSetupResult): string {
+  const skills = result.skills ?? [];
+  const unique = new Set(skills.map((skill) => skill.name)).size;
+  const attributed = skills.filter((skill) => skill.provider).length;
+  if (skills.length === 0) return "Skills: 0 detected";
+  return `Skills: ${unique} unique across ${skills.length} install(s), ${attributed} provenance-tagged`;
 }
