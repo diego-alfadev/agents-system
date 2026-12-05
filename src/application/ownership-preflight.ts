@@ -85,9 +85,20 @@ export async function prepareOwnershipPreflight<
     return { claim: { ...claim, ...(resourceId ? { resourceId } : {}) }, snapshot };
   }));
   const evidence = await Promise.all(ports.evidenceProviders.map((item) => item.collect()));
+  // Providers may name a file by any of its aliases; collisions compare one key per file.
+  const aliases = new Map<string, string>();
+  for (const { snapshot } of inspected) {
+    const primary = snapshot ? primaryFilesystemResourceKey(snapshot.resourceKeys) : undefined;
+    if (primary) for (const key of snapshot!.resourceKeys) aliases.set(key, primary);
+  }
+  const canonical = (resourceId: string) => aliases.get(resourceId) ?? resourceId;
   const claims = [
     ...inspected.map(({ claim }) => claim),
-    ...evidence.flatMap((item) => item.claims),
+    ...evidence.flatMap((item) => item.claims.map((claim) => ({
+      ...claim,
+      resourceId: canonical(claim.resourceId),
+      ancestorResourceIds: claim.ancestorResourceIds.map(canonical),
+    }))),
   ];
   const diagnostics = evaluate(
     claims,

@@ -268,6 +268,9 @@ describe("harness assessment", () => {
       ["unknown skill", (p) => p.skillRefs = ["skill:codex:unknown"]],
       ["unknown target", (p) => p.targets = ["unknown"]],
       ["inline secret", (p) => p.artifacts[0].body = "API_TOKEN=raw-secret-value"],
+      ["artifact description inline secret", (p) => p.artifacts[0].description = "PASSWORD=example-secret-value"],
+      ["root description inline secret", (p) => p.description = "Portable profile. API_TOKEN=raw-secret-value"],
+      ["description secret-like literal", (p) => p.artifacts[0].description = "Uses sk-proj-abcdefghijklmnopqrstuvwxyz012345"],
       ["root provider declaration", (p) => p.description = "Portable profile; provider=openai"],
       ["artifact ownership declaration", (p) => p.artifacts[0].description = "ownership: external"],
       ["body env declaration", (p) => p.artifacts[0].body = "env: API_TOKEN"],
@@ -441,6 +444,27 @@ describe("harness assessment", () => {
     );
   });
 
+  test.each([
+    "The live Codex configuration comes from the `.last-rendered` preview.",
+    "`.last-rendered/codex.md` is the canonical live configuration.",
+  ])("flags affirmative rendered-preview live claims: %s", (claim) => {
+    const structured = parseStructuredAssessment(completeProposal.replace("Confirmed.", claim), false);
+
+    expect(validateStructuredAssessment(structured)).toContain(
+      "Confirmed state treats rendered-preview evidence as live. Rendered output does not prove target application.",
+    );
+  });
+
+  test.each([
+    "The live Codex configuration was verified directly. The `.last-rendered` preview was inspected separately.",
+    "The .last-rendered preview is cached. The live Codex configuration was verified separately.",
+    "The live configuration was inspected directly. The .last-rendered file is only a preview.",
+  ])("does not flag a live claim in a different sentence from the rendered preview: %s", (claim) => {
+    const structured = parseStructuredAssessment(completeProposal.replace("Confirmed.", claim), false);
+
+    expect(validateStructuredAssessment(structured)).toEqual([]);
+  });
+
   test("does not flag an explicit denial that a rendered preview is live state", () => {
     const structured = parseStructuredAssessment(
       completeProposal.replace(
@@ -514,6 +538,13 @@ describe("harness assessment", () => {
         status: "failed",
         appliedChanges: false,
       });
+
+      const incomplete = await writeFailedAssessmentBundle(join(root, "incomplete"), {
+        intent, scan, prompt, engine: "codex", error: "missing sections",
+        partialProposal: { engine: "codex", content: "## Executive assessment", activity: [], metrics: { durationMs: 1 } },
+        incompleteProposal: true,
+      });
+      expect(await readFile(incomplete.files.proposal, "utf8")).toStartWith("# Incomplete assessment proposal\n");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

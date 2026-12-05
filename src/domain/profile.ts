@@ -57,6 +57,14 @@ export interface ProfileSkillRef {
   overrides?: Record<string, unknown>;
 }
 
+/** Marks a profile adopted from hand-written bytes: it renders verbatim, never re-headed. */
+export interface ProfileAdoption {
+  render: "verbatim";
+  sourceSha256: string;
+  /** Set when the bytes were the interior of an earlier Gentlesmith region rather than hand-written text. */
+  origin?: "gentlesmith-region";
+}
+
 export interface ProfileManifestV1 {
   schemaVersion: 1;
   name: string;
@@ -65,6 +73,7 @@ export interface ProfileManifestV1 {
   capabilities?: ProfileCapabilityRef[];
   skills?: ProfileSkillRef[];
   targets?: Record<string, ProfileTargetRef>;
+  adoption?: ProfileAdoption;
 }
 
 const exposures = new Set<Exposure>(["embed", "mention", "none"]);
@@ -96,8 +105,21 @@ function normalizeProfileManifest(raw: Record<string, unknown>, source: string):
   if (raw.capabilities !== undefined) manifest.capabilities = normalizeCapabilities(raw.capabilities, source);
   if (raw.skills !== undefined) manifest.skills = normalizeSkills(raw.skills, source);
   if (raw.targets !== undefined) manifest.targets = normalizeTargets(raw.targets, source);
+  if (raw.adoption !== undefined) manifest.adoption = normalizeAdoption(raw.adoption, source);
 
   return manifest;
+}
+
+function normalizeAdoption(value: unknown, source: string): ProfileAdoption {
+  const raw = requireObject(value, `${source}.adoption`);
+  if (raw.render !== "verbatim") throw new Error(`${source}.adoption.render must be verbatim.`);
+  if (typeof raw.sourceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(raw.sourceSha256)) {
+    throw new Error(`${source}.adoption.sourceSha256 must be a lowercase sha256 hex digest.`);
+  }
+  if (raw.origin !== undefined && raw.origin !== "gentlesmith-region") {
+    throw new Error(`${source}.adoption.origin must be gentlesmith-region when present.`);
+  }
+  return { render: "verbatim", sourceSha256: raw.sourceSha256, ...(raw.origin === undefined ? {} : { origin: raw.origin }) };
 }
 
 function normalizeSkills(value: unknown, source: string): ProfileSkillRef[] {

@@ -1,6 +1,7 @@
 import { confirm, input, select } from "@inquirer/prompts";
 
 import type { GuideDisplay, GuideView } from "../src/domain/guide-view";
+import type { GuideCheckReport } from "../src/application/guide-check";
 export type { GuideDisplay, GuideView } from "../src/domain/guide-view";
 export interface GuideOperations {
   targets(): Promise<Array<{ name: string; enabled: boolean; mode: string }>>;
@@ -242,4 +243,32 @@ export async function runGuide(args: string[], operations: GuideOperations, ui: 
     if (previewAllowed) ui.write("Authorized preview bookkeeping can remain.");
     throw error;
   }
+}
+
+const CHECK_USAGE = "Usage: gentlesmith guide --check [--target <id>] [--json] (read-only)";
+
+/** Read-only case check: never prompts and needs no TTY, so agents can call it. */
+export async function runGuideCheck(args: string[], check: (target?: string) => Promise<GuideCheckReport>,
+  write: (value: string) => void = value => console.log(value)): Promise<void> {
+  let target: string | undefined, json = false, checkFlag = false;
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (flag === "--check" && !checkFlag) { checkFlag = true; continue; }
+    if (flag === "--json" && !json) { json = true; continue; }
+    if (flag === "--target" && target === undefined && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(args[i + 1] ?? "")) { target = args[++i]; continue; }
+    throw new Error(CHECK_USAGE);
+  }
+  if (!checkFlag) throw new Error(CHECK_USAGE);
+  const report = await check(target);
+  if (json) { write(JSON.stringify(report, null, 2)); return; }
+  write("gentlesmith guide --check (read-only)");
+  for (const entry of report.targets) {
+    write(`\n${visible(entry.target)} -> ${entry.path === null ? "(no destination)" : quoted(entry.path)}`);
+    write(`  Case: ${entry.case}`);
+    write(`  Why: ${visible(entry.reason)}`);
+    write(`  Next: ${entry.next.command === null ? "none" : visible(entry.next.command)}`);
+    write(`  Changes: ${visible(entry.next.writes)}`);
+    if (entry.later) write(`  Later: ${visible(entry.later)}`);
+  }
+  write("\nThis check changed nothing. Each next command keeps its own preview and consent steps.");
 }

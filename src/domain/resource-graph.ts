@@ -14,6 +14,7 @@ export interface ResourceGraphNode {
   overrides?: Record<string, unknown>;
   artifact: ArtifactDocument["frontmatter"];
   body: string;
+  rawBody: string;
   bodyPath?: string;
 }
 
@@ -63,6 +64,7 @@ export async function buildResourceGraph(
       overrides: ref.overrides,
       artifact: artifact.frontmatter,
       body: artifact.body,
+      rawBody: artifact.rawBody,
       bodyPath: path,
     });
 
