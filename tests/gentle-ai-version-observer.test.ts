@@ -121,6 +121,25 @@ describe("gentle-ai filesystem version observer", () => {
     expect(source(result, prefix)).toBeDefined();
   });
 
+  test("walks a parent component after an intermediate symlink physically", async () => {
+    const fixture = await brew();
+    const elsewhere = join(fixture.root, "elsewhere");
+    const physicalBinary = join(elsewhere, "Cellar", "gentle-ai", "2.1.6", "bin", "gentle-ai");
+    await mkdir(join(elsewhere, "deep"), { recursive: true });
+    await mkdir(dirname(physicalBinary), { recursive: true });
+    await writeFile(physicalBinary, "#!/bin/sh\nexit 0\n");
+    await chmod(physicalBinary, 0o755);
+    await symlink(join(elsewhere, "deep"), join(fixture.root, "link"));
+    const pathDir = join(fixture.root, "path2");
+    await mkdir(pathDir);
+    await symlink("../link/../Cellar/gentle-ai/2.1.6/bin/gentle-ai", join(pathDir, "gentle-ai"));
+
+    const result = await observe(pathDir, fixture.root);
+    expect(result.status).toBe("present-unverified");
+    expect(source(result, physicalBinary)).toBeDefined();
+    expect(source(result, fixture.binary)).toBeUndefined();
+  });
+
   test("detects candidate, ctime, and end-of-observation drift", async () => {
     const candidate = await brew(); let candidateChanged = false;
     const candidateResult = await observe(candidate.pathDir, candidate.root, { readlink: async (path: string) => {

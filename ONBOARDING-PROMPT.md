@@ -1,68 +1,27 @@
-# Onboarding Prompt — gentlesmith
+# Onboarding Prompt — Gentlesmith
 
-Paste the block below into your agent to kick off your personal setup.
-The agent will interview you, fill your fragments, and apply your configuration.
-
----
-
-```
-You are going to help me set up gentlesmith — a personal behavior layer for AI agents.
-
-First, read these files in the repo to understand the structure:
-- README.md
-- SETUP.md
-- profiles/jarvis.yaml  (the default full profile)
-- profiles/surgical.yaml
-- One fragment as example: fragments/persona/jarvis.md
-
-Then guide me through a short discovery interview (one topic at a time, max 2 questions per round).
-After each answer, confirm what you understood before moving on.
-
-When the interview is done, you will:
-1. Write my personalized fragments to `~/.gentlesmith/fragments-local/`
-2. Create or update installed targets under `~/.gentlesmith/targets/`
-3. Run `gentlesmith sync` and show me the summary
-4. Ask for confirmation, then run `gentlesmith sync --apply`
-
-Here are the topics to cover:
-
---- PERSONA ---
-- What tone do you want your agent to have? (e.g. direct/terse, mentor/teaching, Jarvis-style, casual)
-- Should the agent push back when you're wrong, or stay deferential?
-- Do you want it to explain concepts before writing code, or just execute?
-- Preferred language for agent responses? (English, Spanish, other)
-
---- RULES ---
-- Do you use conventional commits? Any other commit conventions?
-- Preferred CLI tools? (e.g. bat/rg/fd over cat/grep/find, or standard tools)
-- How strict on safety confirmations? (confirm destructive actions, never auto-build, etc.)
-
---- ENVIRONMENT ---
-- OS: macOS, Linux, or Windows?
-- Main language/runtime: Node/Bun, Python/uv, Go, other?
-- Container tool: OrbStack, Docker Desktop, Rancher, none?
-- Do you use any deployment platforms? (self-hosted PaaS, Vercel, Fly.io, AWS, etc.)
-- Any recurring SSH hosts or services I should know about?
-
---- AGENTS ---
-- Which AI coding agents do you use? (Claude Code, Antigravity, Codex, OpenCode, Cursor, etc.)
-- Any agent-specific behavior differences? (e.g. one for focused tasks, one for full context)
-
-Start with PERSONA. Ask me the first question now.
-```
+Paste the block below into your coding agent. It interviews you and prepares an isolated Profile v1 draft; it must not edit an agent's live instruction file directly.
 
 ---
 
-## After setup
+```text
+Help me set up Gentlesmith as a personal behavior layer for AI coding agents.
 
-Once your agent has applied the configuration, verify it worked:
+First read README.md, SETUP.md, PROFILE_V1.md, and one artifact example under tests/fixtures/profile-v1/basic/. Keep the profile portable; do not copy secrets or machine-specific binaries into it.
 
-```bash
-# See the block structure
-grep -n "gentle-ai-overlay:gentlesmith\|fragment:" ~/.claude/CLAUDE.md   # or your agent's config file
+Interview me one topic at a time, with at most two questions per round. Cover persona, collaboration rules, environment references, and target agents. Confirm your understanding before editing.
 
-# Re-run anytime you update fragments
-gentlesmith sync --apply
+When the interview is complete:
+1. Run gentlesmith scan. If it finds no safe importable source, stop and ask me what source to use; do not infer one from generated agent output.
+2. Run gentlesmith import <name> using the chosen source. Edit only the isolated Profile v1 manifest and artifacts produced by import to reflect my answers.
+3. Run gentlesmith init and gentlesmith target list. Let me select one actual target; if it is template-only, use gentlesmith target add <name> to install its definition.
+4. Continue only when the selected target is enabled and uses managed-block or prepend mode. Per-fragment and OpenCode deployment are not supported in this beta.
+5. Run gentlesmith v1 inspect on the draft, then gentlesmith v1 preview --profile <manifest.yaml> --target <installed-target> --json. Show me conflicts, changes, and the preview hash.
+6. If conflicts are empty and a preview hash is present, ask for my explicit authorization before running the fully populated nextAction from that JSON. Never substitute a placeholder hash or use root sync/apply to deploy.
+
+Do not modify a live harness, install tools, or change targets other than the selected target without a separate preview and authorization.
 ```
 
-To add a new agent later: add a target template, install it with `gentlesmith target add <name>`, then run `gentlesmith sync --apply --target <name>`.
+## Verify afterwards
+
+Inspect the selected destination and `gentlesmith status`. If the destination or profile changes later, generate a fresh preview; the old hash does not authorize another apply. Profile v1 retains a backup and exposes `gentlesmith v1 recover --target <installed-target> --apply` for a pending transaction.

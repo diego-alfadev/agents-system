@@ -2,7 +2,7 @@
 
 ## Product Direction
 
-gentlesmith is the forge-first customization layer for AI coding agents.
+gentlesmith is a preview-first customization layer for AI coding agents. The current beta imports a modular Profile v1 draft and applies one installed target through a reviewed, hash-bound plan.
 
 It is gentle-ai-first but dependency-optional:
 
@@ -11,15 +11,11 @@ gentle-ai    -> runtime, orchestration, SDD, tools, MCP, installation
 gentlesmith  -> persona, rules, env, profile composition, target binding
 ```
 
-The intended happy path is:
+The beta happy path is `scan → import → init/target list → status/inspect → v1 preview → v1 apply` for one installed, enabled `managed-block` or `prepend` target. Follow the README Quickstart for current commands and review `conflicts` and `previewHash` before any apply. Keep unsupported adapter modes review-only.
 
-```bash
-gentlesmith forge
-gentlesmith browse
-gentlesmith sync --apply
-```
+Do not deploy through root `sync --apply`, root `apply --apply`, `target set-profile`, or `target purge`: those paths are retired. `sync` remains a dry-run preview for legacy export; `coach migrate/rollback` remains a separate reviewed reconciliation flow.
 
-`forge` bootstraps runtime if needed. `init` is deterministic bootstrap only.
+`init` is deterministic bootstrap only.
 
 ## Architecture
 
