@@ -2,8 +2,6 @@
 
 import { Buffer } from "node:buffer";
 import {
-  copyFile,
-  cp,
   mkdir,
   readdir,
   readFile,
@@ -14,9 +12,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parse as parseYAML, stringify as stringifyYAML } from "yaml";
-import { inspectManagedRegions, spliceGentlesmithBytes } from "../src/domain/managed-regions";
-
 import { createTargetDefinition } from "../src/application/target-registration";
+import { inspectManagedRegions, spliceGentlesmithBytes } from "../src/domain/managed-regions";
 
 export const PACKAGE_ROOT = resolve(import.meta.dir, "..");
 export const BLOCK_NAME = "gentlesmith";
@@ -55,10 +52,6 @@ export interface RuntimePaths {
   builtInProfilesDir: string;
   builtInPresetsDir: string;
   builtInTargetTemplatesDir: string;
-  legacyLocalFragmentsDir: string;
-  legacyLocalProfilesDir: string;
-  legacyLocalPresetsDir: string;
-  legacyLocalTargetsDir: string;
   localFragmentsDir: string;
   localProfilesDir: string;
   localPresetsDir: string;
@@ -72,7 +65,6 @@ export interface RuntimePaths {
 export interface RuntimeState {
   initialized?: boolean;
   initializedAt?: string;
-  migratedFromLegacy?: boolean;
   lastDiscovery?: {
     recommendations?: {
       fragments?: string[];
@@ -81,10 +73,6 @@ export interface RuntimeState {
       warnings?: string[];
     };
   };
-}
-
-export interface MigrationReport {
-  alreadyMigrated: boolean;
 }
 
 export interface NamedTarget {
@@ -98,9 +86,23 @@ function defaultRuntimeHome(): string {
 }
 
 export function resolveUserPath(p: string): string {
-  if (p.startsWith("~")) return join(homedir(), p.slice(1));
-  if (p.startsWith("./")) return resolve(process.cwd(), p.slice(2));
-  return p;
+  const home = process.env.HOME ?? homedir();
+  const cwd = process.cwd();
+  const replacements: Array<[string, string]> = [
+    ["${HOME}", home],
+    ["$HOME", home],
+    ["~", home],
+    ["${CWD}", cwd],
+    ["$CWD", cwd],
+  ];
+  let expanded = p;
+  for (const [token, replacement] of replacements) {
+    if (expanded === token || expanded.startsWith(`${token}/`) || expanded.startsWith(`${token}\\`)) {
+      expanded = `${replacement}${expanded.slice(token.length)}`;
+      break;
+    }
+  }
+  return resolve(cwd, expanded);
 }
 
 export function resolveRuntimePaths(): RuntimePaths {
@@ -113,10 +115,6 @@ export function resolveRuntimePaths(): RuntimePaths {
     builtInProfilesDir: join(PACKAGE_ROOT, "profiles"),
     builtInPresetsDir: join(PACKAGE_ROOT, "presets"),
     builtInTargetTemplatesDir: join(PACKAGE_ROOT, "targets"),
-    legacyLocalFragmentsDir: join(PACKAGE_ROOT, "fragments-local"),
-    legacyLocalProfilesDir: join(PACKAGE_ROOT, "profiles"),
-    legacyLocalPresetsDir: join(PACKAGE_ROOT, "presets"),
-    legacyLocalTargetsDir: join(PACKAGE_ROOT, "targets"),
     localFragmentsDir: join(runtimeHome, "fragments-local"),
     localProfilesDir: join(runtimeHome, "profiles"),
     localPresetsDir: join(runtimeHome, "presets"),
@@ -268,8 +266,10 @@ export async function removeInstalledTarget(paths: RuntimePaths, name: string): 
   }
 }
 
+// Detection is read-only, so an unrelated malformed foreign marker must not hide an
+// intact Gentlesmith pair; splicing still refuses malformed documents.
 export function hasManagedBlock(content: string): boolean {
-  return inspectManagedRegions(content).classification === "gentlesmith-owned";
+  return inspectManagedRegions(content).spans.some(({ owner }) => owner === "gentlesmith");
 }
 
 export function stripManagedBlock(content: string): string {
@@ -285,126 +285,51 @@ export function stripManagedBlock(content: string): string {
 
 async function readInstalledTargetMarkers(spec: TargetSpec): Promise<boolean> {
   const destination = resolveUserPath(spec.destination);
-  if (!existsSync(destination)) return false;
-
-  if (spec.mode === "per-fragment") {
-    const entries = (await readdir(destination)).filter((f) => f.endsWith(".mdc"));
-    for (const file of entries) {
-      const raw = await readFile(join(destination, file), "utf8");
-      if (raw.includes(FRAGMENT_MARKER_PREFIX)) return true;
+  try {
+    if (spec.mode === "per-fragment") {
+      const entries = (await readdir(destination)).filter((f) => f.endsWith(".mdc"));
+      for (const file of entries) {
+        const raw = await readFile(join(destination, file), "utf8");
+        if (raw.includes(FRAGMENT_MARKER_PREFIX)) return true;
+      }
+      return false;
     }
-    return false;
+    return hasManagedBlock(await readFile(destination, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
-
-  const raw = await readFile(destination, "utf8");
-  return hasManagedBlock(raw);
 }
 
-export async function detectExistingTargetTemplates(paths: RuntimePaths): Promise<NamedTarget[]> {
+export interface TargetDetectionFailure {
+  template: NamedTarget;
+  path: string;
+  code: string;
+  message: string;
+}
+
+/** Only a missing destination means "no output here"; any other read failure is reported for that
+ * template, so an unreadable file is never mistaken for one that holds no Gentlesmith output. */
+export async function detectExistingTargetTemplates(paths: RuntimePaths): Promise<{ detected: NamedTarget[]; failures: TargetDetectionFailure[] }> {
   const templates = await listTargetTemplates(paths);
   const detected: NamedTarget[] = [];
+  const failures: TargetDetectionFailure[] = [];
 
   for (const template of templates) {
     if (template.name === "agents-project") continue;
-    if (await readInstalledTargetMarkers(template.spec)) {
-      detected.push(template);
+    try {
+      if (await readInstalledTargetMarkers(template.spec)) detected.push(template);
+    } catch (error) {
+      failures.push({ template, path: resolveUserPath(template.spec.destination),
+        code: (error as NodeJS.ErrnoException).code ?? "unknown error", message: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  return detected;
-}
-
-async function copyDirectoryContents(sourceDir: string, targetDir: string): Promise<void> {
-  if (!existsSync(sourceDir)) return;
-  await mkdir(targetDir, { recursive: true });
-  const entries = await readdir(sourceDir, { withFileTypes: true });
-  for (const entry of entries) {
-    const sourcePath = join(sourceDir, entry.name);
-    const targetPath = join(targetDir, entry.name);
-    if (entry.isDirectory()) {
-      await copyDirectoryContents(sourcePath, targetPath);
-      continue;
-    }
-    await mkdir(dirname(targetPath), { recursive: true });
-    await copyFile(sourcePath, targetPath);
-  }
-}
-
-async function migrateLegacyLocalProfiles(paths: RuntimePaths): Promise<void> {
-  if (!existsSync(paths.legacyLocalProfilesDir)) return;
-  const files = (await readdir(paths.legacyLocalProfilesDir)).filter((f) => f.startsWith("local-") && f.endsWith(".yaml"));
-  for (const file of files) {
-    const source = join(paths.legacyLocalProfilesDir, file);
-    const target = join(paths.localProfilesDir, file);
-    if (!existsSync(target)) {
-      await mkdir(dirname(target), { recursive: true });
-      await copyFile(source, target);
-    }
-  }
-}
-
-async function migrateLegacyLocalPresets(paths: RuntimePaths): Promise<void> {
-  if (!existsSync(paths.legacyLocalPresetsDir)) return;
-  const files = (await readdir(paths.legacyLocalPresetsDir)).filter((f) => f.startsWith("local-") && f.endsWith(".yaml"));
-  for (const file of files) {
-    const source = join(paths.legacyLocalPresetsDir, file);
-    const target = join(paths.localPresetsDir, file);
-    if (!existsSync(target)) {
-      await mkdir(dirname(target), { recursive: true });
-      await copyFile(source, target);
-    }
-  }
-}
-
-async function migrateLegacyInstalledTargets(paths: RuntimePaths): Promise<void> {
-  const templates = await listTargetTemplates(paths);
-  const legacyLocals = existsSync(paths.legacyLocalTargetsDir)
-    ? (await readdir(paths.legacyLocalTargetsDir)).filter((f) => f.startsWith("local-") && f.endsWith(".yaml"))
-    : [];
-
-  for (const file of legacyLocals) {
-    const source = join(paths.legacyLocalTargetsDir, file);
-    const name = file.replace(/\.yaml$/, "");
-    const target = join(paths.installedTargetsDir, file);
-    if (!existsSync(target)) {
-      const spec = await loadYAML<TargetSpec>(source);
-      await saveInstalledTarget(paths, name, { ...spec, enabled: spec.enabled ?? true, sourceTemplate: spec.sourceTemplate ?? name });
-    }
-  }
-
-  for (const template of templates) {
-    if (template.name === "agents-project") continue;
-    const shouldInstall =
-      template.spec.profile.startsWith("local-") ||
-      await readInstalledTargetMarkers(template.spec);
-
-    if (!shouldInstall) continue;
-    if (existsSync(join(paths.installedTargetsDir, `${template.name}.yaml`))) continue;
-
-    await saveInstalledTarget(paths, template.name, {
-      ...template.spec,
-      enabled: template.spec.enabled ?? true,
-      sourceTemplate: template.name,
-    });
-  }
+  return { detected, failures };
 }
 
 export async function ensureRuntimeState(paths: RuntimePaths): Promise<void> {
   await ensureRuntimeDirs(paths);
-}
-
-export async function migrateRuntimeState(paths: RuntimePaths): Promise<MigrationReport> {
-  await ensureRuntimeDirs(paths);
-  const state = await loadRuntimeState(paths);
-  if (state.migratedFromLegacy) return { alreadyMigrated: true };
-
-  await copyDirectoryContents(paths.legacyLocalFragmentsDir, paths.localFragmentsDir);
-  await migrateLegacyLocalProfiles(paths);
-  await migrateLegacyLocalPresets(paths);
-  await migrateLegacyInstalledTargets(paths);
-
-  await saveRuntimeState(paths, { ...state, migratedFromLegacy: true });
-  return { alreadyMigrated: false };
 }
 
 export async function findNewestLocalProfile(paths: RuntimePaths): Promise<string | null> {
@@ -444,9 +369,4 @@ export async function listInstalledTargetNames(paths: RuntimePaths): Promise<str
 export async function removePathIfExists(path: string): Promise<void> {
   if (!existsSync(path)) return;
   await Bun.file(path).delete();
-}
-
-export async function copyLegacyFile(source: string, target: string): Promise<void> {
-  await mkdir(dirname(target), { recursive: true });
-  await cp(source, target, { recursive: true });
 }

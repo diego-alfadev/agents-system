@@ -7,6 +7,7 @@ import { resolveUserPath, type ProfileSpec } from "./runtime";
 
 export interface OpenCodeAgentPlan {
   configPath: string;
+  temporaryPath: string;
   agentKey: string;
   changeType: "create-config" | "create-agent" | "update-agent" | "noop";
   finalContent: string;
@@ -26,6 +27,11 @@ export interface OpenCodeProfilesPlan {
   selectorMutations: OpenCodeSelectorMutation[];
   changeType: "create-config" | "update-config" | "noop";
   finalContent: string;
+}
+
+export interface OpenCodeSelectorMutation {
+  selector: string;
+  operation: "set" | "remove";
 }
 
 interface OpenCodeConfig {
@@ -78,6 +84,7 @@ export async function planOpenCodeProfileAgent(
 
   return {
     configPath,
+    temporaryPath: openCodeTemporaryPath(configPath),
     agentKey,
     changeType,
     finalContent: `${JSON.stringify(config, null, 2)}\n`,
@@ -116,7 +123,7 @@ export async function planOpenCodeProfiles(
   }
 
   const prunedAgentKeys: string[] = [];
-  for (const key of Object.keys(agent)) {
+  for (const key of Object.keys(agent).sort()) {
     if (!key.startsWith("gentlesmith-")) continue;
     if (desiredAgentKeys.has(key)) continue;
     delete agent[key];
@@ -165,17 +172,15 @@ export async function planOpenCodeProfiles(
 export async function applyOpenCodeAgentPlan(plan: OpenCodeAgentPlan): Promise<void> {
   if (plan.changeType === "noop") return;
   await mkdir(dirname(plan.configPath), { recursive: true });
-  const tempPath = `${plan.configPath}.gentlesmith.tmp`;
-  await writeFile(tempPath, plan.finalContent, "utf8");
-  await rename(tempPath, plan.configPath);
+  await writeFile(plan.temporaryPath, plan.finalContent, "utf8");
+  await rename(plan.temporaryPath, plan.configPath);
 }
 
 export async function applyOpenCodeProfilesPlan(plan: OpenCodeProfilesPlan): Promise<void> {
   if (plan.changeType === "noop") return;
   await mkdir(dirname(plan.configPath), { recursive: true });
-  const tempPath = `${plan.configPath}.gentlesmith.tmp`;
-  await writeFile(tempPath, plan.finalContent, "utf8");
-  await rename(tempPath, plan.configPath);
+  await writeFile(plan.temporaryPath, plan.finalContent, "utf8");
+  await rename(plan.temporaryPath, plan.configPath);
 }
 
 export async function purgeOpenCodeProfileAgent(destination: string, profileName: string): Promise<boolean> {
@@ -267,6 +272,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function openCodeTemporaryPath(configPath: string): string {
+  return `${configPath}.gentlesmith.tmp`;
+}
+
 async function readOpenCodeConfig(configPath: string): Promise<OpenCodeConfig> {
   if (!existsSync(configPath)) return {};
 
@@ -291,13 +300,4 @@ function buildAgentEntry(profile: ProfileSpec, prompt: string): Record<string, u
       write: true,
     },
   };
-}
-
-export interface OpenCodeSelectorMutation {
-  selector: string;
-  operation: "set" | "remove";
-}
-
-function openCodeTemporaryPath(configPath: string): string {
-  return `${configPath}.gentlesmith.tmp`;
 }

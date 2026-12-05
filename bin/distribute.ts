@@ -1,34 +1,39 @@
 #!/usr/bin/env bun
 
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, realpath, unlink, writeFile, lstat } from "node:fs/promises";
-import { existsSync, type Stats } from "node:fs";
+import { readdir, readFile, realpath, writeFile, lstat } from "node:fs/promises";
+import { existsSync, realpathSync, type Stats } from "node:fs";
 import { basename, dirname, join, isAbsolute, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parse as parseYAML, isMap, isScalar, parseDocument } from "yaml";
 import { renderManagedMarkdown } from "../src/adapters/markdown-managed-block";
-import { loadProfileManifest } from "../src/domain/profile";
+import { loadProfileManifest, type ProfileAdoption } from "../src/domain/profile";
+import { composeAdoptionFinal, planAdoptionSpan, planLegacyRegionAdoption, proveAdoptionFootprint, wrapAdoptedBlock, type AdoptionSpan } from "../src/application/adopt-existing";
 import { buildResourceGraph } from "../src/domain/resource-graph";
-import { BLOCK_START, BLOCK_END, FRAGMENT_MARKER_PREFIX, PACKAGE_ROOT, listInstalledTargets, listLocalProfiles, loadProfile, migrateRuntimeState, resolveFragmentPath, resolveRuntimePaths, resolveUserPath, writeRuntimeFile, type NamedTarget, type ProfileSpec, type TargetSpec, loadInstalledTarget } from "./runtime";
+import { BLOCK_START, BLOCK_END, FRAGMENT_MARKER_PREFIX, PACKAGE_ROOT, listInstalledTargets, listLocalProfiles, loadProfile, resolveFragmentPath, resolveRuntimePaths, resolveUserPath, writeRuntimeFile, type NamedTarget, type ProfileSpec, type TargetSpec, loadInstalledTarget } from "./runtime";
 import { runTarget } from "./target";
 import { planOpenCodeProfiles, summarizeOpenCodeProfilesPlan } from "./opencode";
 import { homedir } from "node:os";
-import { applyProfileV1Transaction, assertProfileV1ResourceSeparation, assertProfileV1Preview, persistProfileV1Preview, previewHash, recoverProfileV1Transaction, replayProfileV1Transaction, snapshotRegular, undoCompletedProfileV1Transaction, type ProfileV1UndoResources } from "../src/application/profile-v1-transaction";
-import { readTargetRegistration } from "../src/application/target-registration";
+import { applyProfileV1Transaction, assertProfileV1ResourceSeparation, assertProfileV1Preview, persistProfileV1Preview, previewHash, readPersistedProfileV1Intent, recoverProfileV1Transaction, replayProfileV1Transaction, snapshotRegular, undoCompletedProfileV1Transaction, type ProfileV1UndoResources } from "../src/application/profile-v1-transaction";
+import { previewTargetAdoption, applyTargetAdoption, readTargetRegistration } from "../src/application/target-registration";
 import { type GuideView } from "../src/domain/guide-view";
+import type { GuideOperations } from "./guide";
+import { observeDeploymentStatus } from "../src/application/deployment-status";
 import { exactProfileScalarEdit, proveWriteFootprint } from "../src/domain/write-footprint";
 import { assertMarkerFreePayload, inspectManagedRegions, inspectManagedRegionBytes, spliceGentlesmithBytes, type ManagedInspection } from "../src/domain/managed-regions";
 import { prepareOwnershipPreflight, revalidateOwnershipPreflight, type OwnershipEvidenceProvider, type OwnershipPreflightClaim } from "../src/application/ownership-preflight";
 import { inspectFilesystemIdentity, primaryFilesystemResourceKey, revalidateFilesystemIdentity, type FilesystemIdentityInput } from "../src/adapters/node-filesystem-identity";
+import { assertDestinationLinkUnchanged, resolveDestinationLink, type DestinationLink } from "../src/adapters/destination-link";
 import { createGentleAiVersionObserver } from "../src/adapters/gentle-ai-version-observer";
-import { createLocalManagerOwnershipEvidenceProviders } from "../src/adapters/local-manager-ownership-evidence";
+import { createLocalManagerOwnershipEvidenceProviders, scopeManagerEvidenceToWrite } from "../src/adapters/local-manager-ownership-evidence";
+import { SUPPORTED_GENTLE_AI_VERSIONS } from "../src/domain/gentle-ai-compatibility";
 import { type OwnershipClaim, type OwnershipEvidenceBatch, type OwnershipEvidenceDiagnostic, type OwnershipSourceSnapshot } from "../src/domain/ownership";
 
 const PATHS = resolveRuntimePaths();
 
 const KNOWN_FRONTMATTER_KEYS = new Set(["scope", "condition", "description", "globs", "alwaysApply"]);
 
-type ChangeType = "create" | "replace-block" | "prepend-block" | "append-block" | "noop";
+type ChangeType = "create" | "replace-block" | "prepend-block" | "append-block" | "adopt-span" | "noop";
 
 interface RenderPlan {
   targetName: string;
@@ -36,6 +41,8 @@ interface RenderPlan {
   profile: ProfileSpec;
   destinationResolved: string;
   composed: string;
+  block: string;
+  adoption?: AdoptionSpan;
   warnings: string[];
   finalContent: string;
   preExisting: boolean;
@@ -174,7 +181,7 @@ function assertNoTargetDestinationCollisions(targets: NamedTarget[]): void {
   process.exit(1);
 }
 
-async function loadComposableProfile(profileRef: string, agentName: string, targetName?: string): Promise<{ profile: ProfileSpec; composed: string; warnings: string[] }> {
+async function loadComposableProfile(profileRef: string, agentName: string, targetName?: string): Promise<{ profile: ProfileSpec; composed: string; warnings: string[]; adoption?: ProfileAdoption }> {
   if (isProfileV1Path(profileRef)) {
     const profilePath = resolveUserPath(profileRef);
     const profileV1 = await loadProfileManifest(profilePath);
@@ -188,7 +195,8 @@ async function loadComposableProfile(profileRef: string, agentName: string, targ
         description: profileV1.description,
         include: graph.nodes.map((node) => node.ref),
       },
-      composed: rendered.content.trim(),
+      composed: profileV1.adoption ? rendered.content : rendered.content.trim(),
+      ...(profileV1.adoption ? { adoption: profileV1.adoption } : {}),
       warnings: [
         ...graph.warnings,
         ...rendered.warnings,
@@ -217,9 +225,9 @@ function isProfileV1Path(input: string): boolean {
 }
 
 async function planTarget(name: string, target: TargetSpec, args: string[]): Promise<RenderPlan | null> {
-  const { profile, composed, warnings } = await loadComposableProfile(target.profile, target.agent, name);
+  const { profile, composed, warnings, adoption: adoptedProfile } = await loadComposableProfile(target.profile, target.agent, name);
   assertMarkerFreePayload(composed, `Target ${name}`);
-  const block = wrapManagedBlock(composed);
+  const block = adoptedProfile ? wrapAdoptedBlock(composed) : wrapManagedBlock(composed);
   const destinationResolved = resolveUserPath(target.destination);
 
   const destDir = target.destination.startsWith("./") ? process.cwd() : dirname(destinationResolved);
@@ -238,12 +246,23 @@ async function planTarget(name: string, target: TargetSpec, args: string[]): Pro
   assertValidManagedDocument(sourceInspection, `Target ${name} destination ${destinationResolved}`);
 
   const existingSpan = sourceInspection.spans.find((span) => span.owner === "gentlesmith");
-  const splice = spliceGentlesmithBytes(
-    sourceBytes,
-    sourceInspection,
-    Buffer.from(block, "utf8"),
-    target.mode === "prepend" ? "prepend" : "append",
-  );
+  let adoption: AdoptionSpan | undefined;
+  if (adoptedProfile && !existingSpan) {
+    // First apply of an adopted profile replaces the hand-written span in place;
+    // afterwards the region exists and the ordinary in-place replacement applies.
+    adoption = planAdoptionSpan(sourceBytes);
+    if (adoption.adoptedSha256 !== adoptedProfile.sourceSha256 || !adoption.adopted.equals(Buffer.from(composed, "utf8"))) {
+      throw new Error(`Target ${name} destination no longer holds the adopted bytes; run gentlesmith adopt --target ${name} again.`);
+    }
+  }
+  const splice = adoption
+    ? { bytes: composeAdoptionFinal(adoption, Buffer.from(block, "utf8")), changed: true }
+    : spliceGentlesmithBytes(
+      sourceBytes,
+      sourceInspection,
+      Buffer.from(block, "utf8"),
+      target.mode === "prepend" ? "prepend" : "append",
+    );
   const finalContent = Buffer.from(splice.bytes).toString("utf8");
   const finalInspection = inspectManagedRegions(finalContent);
   assertValidManagedDocument(finalInspection, `Target ${name} final document`);
@@ -251,7 +270,9 @@ async function planTarget(name: string, target: TargetSpec, args: string[]): Pro
     throw new Error(`Target ${name} final document must contain exactly one Gentlesmith managed region.`);
   }
 
-  const changeType: ChangeType = !preExisting
+  const changeType: ChangeType = adoption
+    ? "adopt-span"
+    : !preExisting
     ? "create"
     : !splice.changed
       ? "noop"
@@ -260,7 +281,9 @@ async function planTarget(name: string, target: TargetSpec, args: string[]): Pro
         : target.mode === "prepend"
           ? "prepend-block"
           : "append-block";
-  const preserved = existingSpan
+  const preserved = adoption
+    ? adoption.remainder.toString("utf8")
+    : existingSpan
     ? source.slice(0, existingSpan.range.utf16Start) + source.slice(existingSpan.range.utf16End)
     : source;
   const preservedLines = preserved.length === 0 ? 0 : preserved.split("\n").length;
@@ -271,6 +294,8 @@ async function planTarget(name: string, target: TargetSpec, args: string[]): Pro
     profile,
     destinationResolved,
     composed,
+    block,
+    ...(adoption ? { adoption } : {}),
     warnings,
     finalContent,
     preExisting,
@@ -281,13 +306,14 @@ async function planTarget(name: string, target: TargetSpec, args: string[]): Pro
 
 function summarize(plan: RenderPlan, apply: boolean) {
   const lines = plan.finalContent.split("\n").length;
-  const blockLines = wrapManagedBlock(plan.composed).split("\n").length;
+  const blockLines = plan.block.split("\n").length;
   const verb = apply ? "WRITE" : "WOULD";
   const actionLabel: Record<ChangeType, string> = {
     create: `${verb} CREATE`,
     "replace-block": `${verb} REPLACE BLOCK`,
     "prepend-block": `${verb} PREPEND BLOCK`,
     "append-block": `${verb} APPEND BLOCK`,
+    "adopt-span": `${verb} ADOPT HAND-WRITTEN SPAN`,
     noop: "NO CHANGES",
   };
 
@@ -401,21 +427,6 @@ function summarizePerFragment(plan: PerFragmentPlan, apply: boolean) {
 
 async function persistRendered(plan: RenderPlan) {
   await writeRuntimeFile(join(PATHS.renderedDir, `${plan.targetName}.md`), plan.finalContent);
-}
-
-async function applyPlan(plan: RenderPlan) {
-  if (plan.changeType === "noop") return;
-  await mkdir(dirname(plan.destinationResolved), { recursive: true });
-  await writeFile(plan.destinationResolved, plan.finalContent, "utf8");
-}
-
-async function applyPerFragmentPlan(plan: PerFragmentPlan) {
-  if (plan.operations.length === 0) return;
-  await mkdir(plan.destinationDir, { recursive: true });
-  for (const op of plan.operations) {
-    if (op.kind === "delete") await unlink(op.path);
-    else await writeFile(op.path, op.content!, "utf8");
-  }
 }
 
 async function buildOpenCodeProfileInputs(agentName: string, requiredProfileName?: string) {
@@ -728,7 +739,7 @@ Recommended flow:
                                                 preview one ownership-safe migration
   gentlesmith coach rollback --transaction <id> preview restoration from a migration backup
   gentlesmith engine configure                choose the agent/model used by assisted operations
-  gentlesmith import jarvis                   draft a neutral modular profile
+  gentlesmith import [name]                   draft a neutral modular profile
   gentlesmith export --profile <draft>        review/share the profile package
   gentlesmith sync --target <target>          preview a target render
 
@@ -737,7 +748,13 @@ Primary:
   gentlesmith export             review/share a profile package
   gentlesmith export --public    fail if the profile is not safe for public sharing
   retired target writer    preview profile switch (writes only with --apply)
-  gentlesmith status             show agent/profile bindings and sync state
+  gentlesmith status [--json]    observe desired/live own-region state; read-only
+  gentlesmith guide --check [--target <id>] [--json]
+                                read-only: detect each target's case and print the exact next
+                                command and what it will change (no TTY needed)
+  gentlesmith guide [--profile <manifest.yaml>] [--target <installed-name>] [--details]
+                                interactively review/apply one target; optional exact undo
+                                requires an interactive terminal (exits 1 otherwise)
   gentlesmith scan               detect importable agent instruction sources
   gentlesmith coach cleanup      plan source/capability cleanup from scan
   gentlesmith coach cleanup --engines         list supported local engines
@@ -751,15 +768,19 @@ Primary:
                                 explicit audited exception for generated sources
     --dry-run                   preview without a draft or audit receipt
     --force                     rejected; does not bypass import ownership
-  gentlesmith browse             guided cockpit for forge/review/export/apply
+  gentlesmith browse             guided cockpit for forge/review/export
 
 Advanced:
+  gentlesmith adopt --target <name> [--out <draft-dir>] [--json]
+                                draft a verbatim profile from the hand-written destination
+                                and preview wrapping it in place (v1 apply/undo continue)
   gentlesmith v1 preview --profile <manifest> --target <name> --json
-  gentlesmith v1 apply --profile <manifest> --target <name> --preview-hash <hash> --apply
+  gentlesmith v1 apply --profile <manifest> --target <name> --preview-hash <hash> --apply [--json]
   gentlesmith v1 recover --target <name> --apply
-  gentlesmith v1 undo <name> --transaction <hash> [--expect-undo-sha <hash> --apply]
+  gentlesmith v1 undo <name> --transaction <hash> [--expect-undo-sha <hash> --apply] [--json]
   gentlesmith target adopt <name>
-                                preview registration of an existing definition
+                                preview registration of an existing target definition
+                                (does not touch the destination file; see "adopt" above)
     --confirm-preview-hash <sha256> --apply
                                 record only this exact reviewed definition
   gentlesmith target adopt-rollback <name> --confirm-preview-hash <sha256> [--apply]
@@ -770,11 +791,10 @@ Advanced:
   gentlesmith forge --from-agents AGENTS.md  modularize existing agent instructions
   gentlesmith patch              create a profile patch bundle
   gentlesmith sync (read-only)     render current low-level target bindings
-  gentlesmith v1 ...             experimental profile v1 assimilate/inspect/render tools
+  gentlesmith v1 ...             experimental profile v1 compare/inspect/render tools
   gentlesmith target ...         manage installed target definitions
   gentlesmith skills ...         discover/list/reference/install skills explicitly
   gentlesmith init               deterministic runtime bootstrap
-  gentlesmith migrate            import legacy local state
   gentlesmith update             update a git-clone install
   gentlesmith --version [--json] print installed version or bounded package/entrypoint identity
 `);
@@ -799,26 +819,42 @@ async function printVersion(json = false): Promise<void> {
   }, null, 2));
 }
 
-async function runMigrate(): Promise<void> {
-  const before = new Set((await listInstalledTargets(PATHS)).map((target) => target.name));
-  const report = await migrateRuntimeState(PATHS);
-  const after = await listInstalledTargets(PATHS);
-  const added = after.map((target) => target.name).filter((name) => !before.has(name));
-
-  if (report.alreadyMigrated) {
-    console.log("Runtime migration already completed.");
-    return;
-  }
-
-  console.log("Runtime migration completed.");
-  if (added.length > 0) {
-    console.log("Installed targets detected from existing overlays:");
-    for (const name of added) console.log("  " + name);
-  }
+/** The guide shares these exact CLI planning/authority/transaction bodies. */
+export function createGuideOperations(): GuideOperations {
+  return {
+    targets: async () => (await listInstalledTargets(PATHS)).map(target => ({ name: target.name,
+      enabled: target.spec.enabled === true, mode: target.spec.mode })),
+    validateProfile: async profile => { await loadProfileManifest(resolveUserPath(profile)); },
+    registered: async name => (await readTargetRegistration(PATHS.runtimeHome, name)) !== null,
+    adoptionPreview: name => previewTargetAdoption(PATHS.runtimeHome, name),
+    adopt: (name, hash) => applyTargetAdoption(PATHS.runtimeHome, name, hash),
+    preview: (profile, name) => runProfileV1Preview(["--profile", profile, "--target", name], true),
+    apply: (profile, name, hash) => runProfileV1Apply(["--profile", profile, "--target", name, "--preview-hash", hash, "--apply"], true),
+    status: () => observeDeploymentStatus(PATHS),
+    undo: (name, transaction, apply, hash) => runProfileV1Undo([name, "--transaction", transaction,
+      ...(apply ? ["--apply", "--expect-undo-sha", hash!] : [])], true),
+  };
 }
 
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
+
+  if (command === "guide" && rest.includes("--check")) {
+    const { runGuideCheck } = await import("./guide");
+    const { checkGuideTargets } = await import("../src/application/guide-check");
+    await runGuideCheck(rest, target => checkGuideTargets(PATHS, { target }, {
+      home: process.env.HOME ?? homedir(),
+      observeGentleAi: createGentleAiVersionObserver({ path: process.env.PATH ?? "", cwd: process.cwd() }),
+      supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS,
+    }));
+    return;
+  }
+  if (command === "guide") {
+    const { runGuide } = await import("./guide");
+    const exitCode = await runGuide(rest, createGuideOperations());
+    if (exitCode !== undefined) process.exitCode = exitCode;
+    return;
+  }
 
   if (!command) {
     const { runBrowse } = await import("./browse");
@@ -892,10 +928,6 @@ async function main() {
     await runBrowse();
     return;
   }
-  if (command === "migrate") {
-    await runMigrate();
-    return;
-  }
   if (command === "update") {
     runUpdate();
     return;
@@ -911,6 +943,11 @@ async function main() {
   if (command === "export") {
     const { runExport } = await import("./export");
     await runExport(rest);
+    return;
+  }
+  if (command === "adopt") {
+    const { runAdopt } = await import("./adopt");
+    await runAdopt(rest, { preview: (profile, name) => runProfileV1Preview(["--profile", profile, "--target", name], true) });
     return;
   }
   if (command === "v1") {
@@ -940,7 +977,7 @@ async function main() {
   process.exit(1);
 }
 
-main().catch((err) => {
+if (import.meta.main) main().catch((err) => {
   console.error("ERROR:", err instanceof Error ? err.message : String(err));
   process.exit(1);
 });
@@ -1015,7 +1052,7 @@ async function authorizeCommandWrites(
       path: process.env.PATH ?? "",
       cwd: process.cwd(),
     }),
-    supportedGentleAiVersions: ["2.1.6"],
+    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS,
     synapticCarrierInputs,
   });
   const provider = localEvidenceProvider(plan.evidence);
@@ -1163,11 +1200,16 @@ type LocalEvidenceSubject = {
   kind: "managed" | "fragment" | "exclusive" | "source";
 };
 
-function canonicalLocalManagerCarriers(identityFor: CommandIdentityFactory) {
-  const gemini = identityFor("$HOME/.gemini/GEMINI.md");
+/** A carrier that is the reviewed destination link is observed at the file it resolved to,
+ * which is the file gentle-ai's regions live in and the one this operation writes. */
+function canonicalLocalManagerCarriers(identityFor: CommandIdentityFactory, link?: Pick<DestinationLink, "path" | "resolved">) {
+  const home = process.env.HOME ?? homedir();
+  const at = (relativePath: string) => link && join(home, relativePath) === link.path
+    ? identityFor(link.resolved) : identityFor(`$HOME/${relativePath}`);
+  const gemini = at(".gemini/GEMINI.md");
   return [
-    { targetId: "codex" as const, identityInput: identityFor("$HOME/.codex/AGENTS.md") },
-    { targetId: "claude-code" as const, identityInput: identityFor("$HOME/.claude/CLAUDE.md") },
+    { targetId: "codex" as const, identityInput: at(".codex/AGENTS.md") },
+    { targetId: "claude-code" as const, identityInput: at(".claude/CLAUDE.md") },
     { targetId: "gemini-cli" as const, identityInput: gemini },
     { targetId: "antigravity" as const, identityInput: gemini },
   ];
@@ -1325,11 +1367,20 @@ async function runProfileV1Undo(args: string[], silent = false) {
   const nextAction = report.status === "preview"
     ? `gentlesmith v1 undo ${quotePosixShellArg(name)} --transaction ${quotePosixShellArg(transactionHash)} --apply --expect-undo-sha ${quotePosixShellArg(report.undoHash)}`
     : "Exact completed undo verified. Original backups and undo evidence are retained.";
-  if (silent) return { ...report, view };
-  if (seen.has("--json")) console.log(JSON.stringify({ ...report, nextAction }, null, 2));
+  const { receiptPath, ...undo } = report;
+  if (silent) return { ...undo, view };
+  if (seen.has("--json")) console.log(JSON.stringify({
+    ...undo, nextAction,
+    ...(report.status === "preview" ? { nextActionJson: `${nextAction} --json` } : {}),
+    ...(seen.has("--apply") && receiptPath ? { receiptPath } : {}),
+  }, null, 2));
   else {
     console.log(`Profile v1 undo ${report.status}: ${name}`);
     console.log(`Transaction: ${transactionHash}\nUndo hash: ${report.undoHash}\nDestination: ${report.destination}`);
+    for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    for (const later of report.undoneSince) {
+      console.log(`Warning: later transaction ${later.transaction} was undone at ${later.undoneAt}; this undo restores the state from before ${transactionHash}.`);
+    }
     console.log(`Restore destination: ${report.restoreDestination}\n${nextAction}`);
   }
   return { ...report, view };
@@ -1363,10 +1414,12 @@ async function profileV1UndoAuthority(resources: ProfileV1UndoResources) {
   const spec = profileV1UndoScope(resources);
   const identityFor = createCommandIdentityFactory();
   const identity = await inspectFilesystemIdentity(identityFor(resources.destination.path));
+  const link = resources.originalIntent.destinationLink;
+  const carriers = canonicalLocalManagerCarriers(identityFor, link && { path: link.path, resolved: resources.destination.path });
   const managers = createLocalManagerOwnershipEvidenceProviders({
-    home: process.env.HOME ?? homedir(), carriers: canonicalLocalManagerCarriers(identityFor),
+    home: process.env.HOME ?? homedir(), carriers,
     gentleAiVersionObserver: createGentleAiVersionObserver({ path: process.env.PATH ?? "", cwd: process.cwd() }),
-    supportedGentleAiVersions: ["2.1.6"], synapticCarrierInputs: [identityFor(resources.destination.path)],
+    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, synapticCarrierInputs: [identityFor(resources.destination.path)],
     observedAt: "1970-01-01T00:00:00.000Z",
   });
   const providers = managers.map((provider): OwnershipEvidenceProvider => {
@@ -1381,19 +1434,32 @@ async function profileV1UndoAuthority(resources: ProfileV1UndoResources) {
     { identityInput: identityFor(resources.destination.path), claim: { claimId: "undo:own-splice-inverse", ownerId: "gentlesmith", resourceId: "pending", ancestorResourceIds: [], mode: "managed-region", regionId: "gentlesmith:document" } },
   ] }, ports);
   if (!preflight.prepared) throw new Error(`Profile v1 undo ownership blocked: ${preflight.diagnostics.filter(d => d.severity === "block").map(d => d.code).join(", ")}`);
+  const evidence = scopeManagerEvidenceToWrite(preflight.prepared.evidence,
+    await Promise.all([resources.target.path, resources.destination.path].map(path => inspectFilesystemIdentity(identityFor(path)))),
+    await Promise.all(carriers.map(({ identityInput }) => inspectFilesystemIdentity(identityInput))));
   // Prove the selected forward change from its verified backup and current exact
   // applied bytes. Its inverse restores foreign bytes; it is not whole-file authority.
   const final = Buffer.from(resources.originalIntent.finalContent);
   const own = inspectManagedRegionBytes(final).spans.filter(span => span.owner === "gentlesmith");
   if (own.length !== 1 || !resources.destination.bytes.equals(final)) throw new Error("Completed undo is not the exact applied own-region change.");
   const span = own[0]!;
+  const block = final.subarray(span.range.utf8Start, span.range.utf8End);
   const proof = proveWriteFootprint({ phase: "preview", identity, source: resources.destinationBefore.bytes,
-    final, evidence: preflight.prepared.evidence, intent: { kind: "own-managed-splice",
-      placement: spec.mode === "prepend" ? "prepend" : "append", block: final.subarray(span.range.utf8Start, span.range.utf8End) } });
-  if (proof.status !== "allow") throw new Error(`Profile v1 inverse footprint blocked: ${proof.reason}`);
+    final, evidence, intent: { kind: "own-managed-splice",
+      placement: spec.mode === "prepend" ? "prepend" : "append", block } });
+  let forwardProof: unknown = proof.status === "allow" ? proof.proof : undefined;
+  if (proof.status !== "allow") {
+    // An adopted span is not a plain splice; only its exact composed forward
+    // footprint may stand in, otherwise the original refusal is reported.
+    const adopted = inspectManagedRegionBytes(resources.destinationBefore.bytes).spans.some(own => own.owner === "gentlesmith")
+      ? undefined
+      : proveAdoptionFootprint({ identity, source: resources.destinationBefore.bytes, final, block, evidence });
+    if (adopted?.status !== "allow") throw new Error(`Profile v1 inverse footprint blocked: ${proof.reason}`);
+    forwardProof = adopted.proofs;
+  }
   const destinationPrepared = { ...preflight.prepared, identitySnapshots: [identity] };
-  const authority = { kind: "exact-own-transaction-inverse", forwardProof: proof.proof,
-    evidence: preflight.prepared.evidence.map(({ observedAt, ...batch }) => batch) };
+  const authority = { kind: "exact-own-transaction-inverse", forwardProof,
+    evidence: evidence.map(({ observedAt, ...batch }) => batch) };
   return { hash: createHash("sha256").update(JSON.stringify(authority)).digest("hex"),
     displayPaths: { bindingPath: preflight.prepared.identitySnapshots[0]!.canonicalPath, destinationPath: identity.canonicalPath },
     validateDestination: async () => {
@@ -1403,13 +1469,15 @@ async function profileV1UndoAuthority(resources: ProfileV1UndoResources) {
 }
 
 function profileV1UndoScope(resources: ProfileV1UndoResources): TargetSpec {
+  // A linked destination was written at the file it resolved to; the target names the link.
+  const configuredDestination = resources.originalIntent.destinationLink?.path ?? resources.destination.path;
   const spec = parseYAML(resources.targetBefore.bytes.toString()) as TargetSpec;
   const before = parseDocument(resources.targetBefore.bytes.toString());
   const applied = parseDocument(resources.originalIntent.binding);
   const appliedProfile = applied.get("profile");
   if (!spec || before.errors.length || applied.errors.length || !isMap(before.contents) || !isMap(applied.contents)
     || spec.enabled !== true || !["managed-block", "prepend"].includes(spec.mode)
-    || typeof spec.destination !== "string" || resolveUserPath(spec.destination) !== resources.destination.path
+    || typeof spec.destination !== "string" || resolveUserPath(spec.destination) !== configuredDestination
     || typeof spec.profile !== "string" || typeof appliedProfile !== "string"
     || (resources.targetBefore.bytes.toString() !== resources.originalIntent.binding
       && !exactProfileScalarEdit(resources.targetBefore.bytes.toString(), resources.originalIntent.binding, spec.profile, appliedProfile))) {
@@ -1422,8 +1490,17 @@ function profileV1UndoScope(resources: ProfileV1UndoResources): TargetSpec {
     gemini: [join(home, ".gemini", "GEMINI.md"), join(home, ".gemini", "AGENTS.md"), join(process.cwd(), "GEMINI.md")],
     antigravity: [join(home, ".gemini", "GEMINI.md")],
     agents: [join(home, "AGENTS.md"), join(process.cwd(), "AGENTS.md")],
+    opencode: [join(home, ".config", "opencode", "AGENTS.md")],
   };
-  if (!recognized[spec.agent]?.includes(resources.destination.path)) throw new Error("Completed undo destination is not a recognized instruction path for this adapter.");
+  // Directory aliases may name the same workspace. Do not resolve the leaf:
+  // a recognized filename symlink must not authorize an unrelated destination.
+  const destinationDirectory = realpathSync(dirname(configuredDestination));
+  const recognizedDestination = recognized[spec.agent]?.some(path => {
+    if (basename(path) !== basename(configuredDestination)) return false;
+    try { return realpathSync(dirname(path)) === destinationDirectory; }
+    catch { return false; }
+  });
+  if (!recognizedDestination) throw new Error("Completed undo destination is not a recognized instruction path for this adapter.");
   return spec;
 }
 
@@ -1443,6 +1520,13 @@ async function runProfileV1Recover(args: string[]): Promise<void> {
   else console.log(`Recovered Profile v1 target ${targetName}; preview again before applying.`);
 }
 
+function profileV1ApplyHandoff(target: string, hash: string) {
+  return {
+    receiptPath: join(PATHS.runtimeHome, "transactions", "profile-v1", "completed", `${target}-${hash}`, "applied.json"),
+    undoPreviewAction: `gentlesmith v1 undo ${quotePosixShellArg(target)} --transaction ${quotePosixShellArg(hash)} --json`,
+  };
+}
+
 async function runProfileV1Apply(args: string[], silent = false) {
   if (!args.includes("--apply") || args.includes("--force")) {
     throw new Error("Profile v1 apply requires explicit --apply and does not accept --force.");
@@ -1460,11 +1544,12 @@ async function runProfileV1Apply(args: string[], silent = false) {
   if (await replayProfileV1Transaction(PATHS.runtimeHome, targetName, expectedHash, profilePath)) {
     const report = {status: "unchanged", target: targetName, previewHash: expectedHash};
     if (!silent) {
-      if (args.includes("--json")) console.log(JSON.stringify(report, null, 2));
+      if (args.includes("--json")) console.log(JSON.stringify({ ...report, ...profileV1ApplyHandoff(targetName, expectedHash) }, null, 2));
       else console.log(`Profile v1 unchanged: ${targetName} (matching applied receipt)`);
     }
     return report;
   }
+  await refuseDestinationLinkDrift(targetName, expectedHash);
   const profile = await loadProfileManifest(profilePath);
   const installed = await loadInstalledTarget(PATHS, targetName);
   if (!installed) throw new Error(`Target not installed: ${targetName}`);
@@ -1479,40 +1564,69 @@ async function runProfileV1Apply(args: string[], silent = false) {
   if (colliding.length > 0) throw new Error(`Destination is also used by enabled target(s): ${colliding.join(", ")}`);
   const plan = await planTarget(targetName, candidate, []);
   if (!plan) throw new Error("Target was skipped by repository safety check.");
+  const link = await resolveDestinationLink(plan.destinationResolved);
+  const destinationPath = link?.resolved ?? plan.destinationResolved;
   const sourcePaths = [profilePath, ...profile.artifacts.map((artifact) => resolve(dirname(profilePath), artifact.ref))];
   const sources = await Promise.all(sourcePaths.map((path) => snapshotRegular(path)));
   const targetSnapshot = await snapshotRegular(installed.path);
-  const destinationSnapshot = await snapshotRegular(plan.destinationResolved, true);
+  const destinationSnapshot = await snapshotRegular(destinationPath, true);
   await assertProfileV1ResourceSeparation(targetSnapshot, destinationSnapshot, sources);
   const binding = renderProfileV1Binding(targetSnapshot.bytes, profilePath);
-  const authority = await profileV1Authority(installed, candidate, plan, targetSnapshot, destinationSnapshot, binding);
+  assertLegacyRegionAdoption(targetName, installed.spec.profile, profilePath, profile.adoption, plan, destinationSnapshot.bytes);
+  const authority = await profileV1Authority(installed, candidate, plan, targetSnapshot, destinationSnapshot, binding, link);
   const authorityHash = authority.hash;
-  const intent = { target: targetName, destination: plan.destinationResolved, binding, finalContent: plan.finalContent, authorityHash };
+  const destinationLink = link && { path: link.path, target: link.target };
+  const intent = { target: targetName, destination: destinationPath, binding, finalContent: plan.finalContent, authorityHash, ...(destinationLink ? { destinationLink } : {}) };
   const files = [...sources, targetSnapshot, destinationSnapshot];
   const hash = previewHash(files, intent);
   if (hash !== expectedHash) throw new Error("Profile v1 preview hash mismatch: manifest, artifact, target, destination, registration or intended footprint drifted. Preview again.");
   await assertProfileV1Preview(PATHS.runtimeHome, expectedHash, files, intent);
   const unchanged = targetSnapshot.bytes.equals(Buffer.from(binding)) && destinationSnapshot.exists && destinationSnapshot.bytes.equals(Buffer.from(plan.finalContent));
   await applyProfileV1Transaction({ runtimeHome: PATHS.runtimeHome, targetName, target: targetSnapshot, destination: destinationSnapshot,
-    binding, finalContent: plan.finalContent, expectedHash, sources, authorityHash,
+    binding, finalContent: plan.finalContent, expectedHash, sources, authorityHash, ...(destinationLink ? { destinationLink } : {}),
     validateDestination: authority.validateDestination,
     validate: async () => {
-      const current = await profileV1Authority(installed, candidate, plan, await snapshotRegular(installed.path), await snapshotRegular(plan.destinationResolved, true), binding);
+      const current = await profileV1Authority(installed, candidate, plan, await snapshotRegular(installed.path), await snapshotRegular(destinationPath, true), binding, link);
       if (current.hash !== authorityHash) throw new Error("Profile v1 authority drifted under write lock.");
       await assertProfileV1Preview(PATHS.runtimeHome, expectedHash, files, intent);
     } });
   const report = { status: unchanged ? "unchanged" : "applied", profile: profile.name, target: targetName, previewHash: hash };
   if (!silent) {
-    if (args.includes("--json")) console.log(JSON.stringify(report, null, 2));
+    if (args.includes("--json")) console.log(JSON.stringify({ ...report, ...profileV1ApplyHandoff(targetName, hash) }, null, 2));
     else console.log(`Profile v1 ${report.status}: ${profile.name} → ${targetName}`);
   }
   return report;
 }
 
+/** A preview bound to a destination link refuses by name when that link no longer
+ * resolves to the reviewed file, before planning reads through it. */
+async function refuseDestinationLinkDrift(targetName: string, hash: string): Promise<void> {
+  const reviewed = await readPersistedProfileV1Intent(PATHS.runtimeHome, targetName, hash);
+  if (reviewed?.destinationLink) await assertDestinationLinkUnchanged(reviewed.destinationLink, reviewed.destination);
+}
+
+/** Until a target is bound to a manifest adopted from earlier Gentlesmith output, that region must
+ * still hold exactly the interior the draft was built from: the digest recorded at adopt binds it.
+ * Afterwards the region is ours and ordinary edits preview as replacements. */
+function assertLegacyRegionAdoption(targetName: string, boundProfile: string, profilePath: string,
+  adoption: ProfileAdoption | undefined, plan: RenderPlan, destination: Buffer): boolean {
+  if (adoption?.origin !== "gentlesmith-region" || boundProfile === profilePath) return false;
+  let interior: { sha256: string; bytes: Buffer } | undefined;
+  try {
+    const legacy = planLegacyRegionAdoption(destination);
+    interior = { sha256: legacy.interiorSha256, bytes: legacy.interior };
+  } catch { interior = undefined; }
+  if (!interior || interior.sha256 !== adoption.sourceSha256 || !interior.bytes.equals(Buffer.from(plan.composed, "utf8"))) {
+    throw new Error(`Target ${targetName} destination no longer holds the adopted Gentlesmith region bytes; run gentlesmith adopt --target ${targetName} again.`);
+  }
+  return true;
+}
+
 /** Profile v1 keeps generic collision/identity preflight, but adds positive,
  * exact-operation proofs. Missing evidence never becomes rewrite authority. */
 async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec, plan: RenderPlan,
-  target: Awaited<ReturnType<typeof snapshotRegular>>, destination: Awaited<ReturnType<typeof snapshotRegular>>, binding: string) {
+  target: Awaited<ReturnType<typeof snapshotRegular>>, destination: Awaited<ReturnType<typeof snapshotRegular>>, binding: string,
+  link?: DestinationLink) {
   let registration;
   try { registration = await readTargetRegistration(PATHS.runtimeHome, installed.name); }
   catch (error) { throw new Error(`Target registration is stale or invalid. Run gentlesmith target adopt ${quotePosixShellArg(installed.name)} to preview one-time registration, then run its exact next action. ${String(error)}`); }
@@ -1520,16 +1634,17 @@ async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec,
   if (registration.resource.sha256 !== createHash("sha256").update(target.bytes).digest("hex")
     || registration.resource.dev !== target.dev || registration.resource.ino !== target.ino) throw new Error("Target registration/source mismatch.");
   const identityFor = createCommandIdentityFactory();
-  const identities = await Promise.all([installed.path, plan.destinationResolved].map(path => inspectFilesystemIdentity(identityFor(path))));
+  const identities = await Promise.all([installed.path, destination.path].map(path => inspectFilesystemIdentity(identityFor(path))));
+  const carriers = canonicalLocalManagerCarriers(identityFor, link);
   const [gentleAi, synaptic] = createLocalManagerOwnershipEvidenceProviders({
-    home: process.env.HOME ?? homedir(), carriers: canonicalLocalManagerCarriers(identityFor),
+    home: process.env.HOME ?? homedir(), carriers,
     gentleAiVersionObserver: createGentleAiVersionObserver({path: process.env.PATH ?? "", cwd: process.cwd()}),
-    supportedGentleAiVersions: ["2.1.6"], synapticCarrierInputs: [identityFor(plan.destinationResolved)],
+    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, synapticCarrierInputs: [identityFor(destination.path)],
     observedAt: "1970-01-01T00:00:00.000Z",
   });
   const local = localEvidenceProvider([
     { path: installed.path, identityInput: identityFor(installed.path), kind: "source" },
-    { path: plan.destinationResolved, identityInput: identityFor(plan.destinationResolved), kind: "source" },
+    { path: destination.path, identityInput: identityFor(destination.path), kind: "source" },
   ]);
   const external = (provider: OwnershipEvidenceProvider): OwnershipEvidenceProvider => {
     const normalize = (batch: OwnershipEvidenceBatch): OwnershipEvidenceBatch => ({ ...batch,
@@ -1541,18 +1656,34 @@ async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec,
     evidenceProviders: [gentleAi, synaptic, local].map(external) };
   const preflight = await prepareOwnershipPreflight({operationId: `v1:${installed.name}`, claims: [
     { identityInput: identityFor(installed.path), claim: { claimId: "v1:profile-scalar", ownerId: "gentlesmith", resourceId: "pending", ancestorResourceIds: [], mode: "config-entry", selector: "profile" } },
-    { identityInput: identityFor(plan.destinationResolved), claim: { claimId: "v1:own-splice", ownerId: "gentlesmith", resourceId: "pending", ancestorResourceIds: [], mode: "managed-region", regionId: "gentlesmith:document" } },
+    { identityInput: identityFor(destination.path), claim: { claimId: "v1:own-splice", ownerId: "gentlesmith", resourceId: "pending", ancestorResourceIds: [], mode: "managed-region", regionId: "gentlesmith:document" } },
   ]}, ports);
   if (!preflight.prepared) throw new Error(`ownership preflight blocked: ${preflight.diagnostics.filter(d=>d.severity === "block").map(d=>d.code).join(", ")}`);
   const recheck = await revalidateOwnershipPreflight(preflight.prepared, ports);
   if (!recheck.valid) throw new Error("Profile v1 ownership evidence drifted.");
   const destinationIdentity = identities[1]!;
+  // Another agent's instruction file is not this write's resource: binding its evidence made
+  // applying one target invalidate every pending preview of the others.
+  const evidence = scopeManagerEvidenceToWrite(preflight.prepared.evidence, identities,
+    await Promise.all(carriers.map(({ identityInput }) => inspectFilesystemIdentity(identityInput))));
   if (destinationIdentity.exists !== destination.exists || (destination.exists
     && destinationIdentity.inodeKey !== `inode:${destination.dev}:${destination.ino}`)) throw new Error("Destination source identity mismatch.");
-  const splice = proveWriteFootprint({phase: "preview", identity: destinationIdentity, source: destination.bytes,
-    final: Buffer.from(plan.finalContent), evidence: preflight.prepared.evidence,
-    intent: {kind: "own-managed-splice", placement: candidate.mode === "prepend" ? "prepend" : "append", block: Buffer.from(wrapManagedBlock(plan.composed))} });
-  if (splice.status !== "allow") throw new Error(`Profile v1 write footprint blocked: ${splice.reason}`);
+  let footprint: unknown;
+  if (plan.adoption) {
+    // The selected-byte confirmation is the span planned from the reviewed bytes;
+    // its digest is inside the proofs, so the confirmed preview hash binds it.
+    const adopted = proveAdoptionFootprint({ identity: destinationIdentity, source: destination.bytes,
+      final: Buffer.from(plan.finalContent), block: Buffer.from(plan.block), evidence,
+      selectedByteConfirmationSha256: plan.adoption.selectedSha256 });
+    if (adopted.status !== "allow") throw new Error(`Profile v1 write footprint blocked: ${adopted.reason}`);
+    footprint = adopted.proofs;
+  } else {
+    const splice = proveWriteFootprint({phase: "preview", identity: destinationIdentity, source: destination.bytes,
+      final: Buffer.from(plan.finalContent), evidence,
+      intent: {kind: "own-managed-splice", placement: candidate.mode === "prepend" ? "prepend" : "append", block: Buffer.from(plan.block)} });
+    if (splice.status !== "allow") throw new Error(`Profile v1 write footprint blocked: ${splice.reason}`);
+    footprint = splice.proof;
+  }
   const oldProfile = parseDocument(target.bytes.toString()).get("profile");
   if (typeof oldProfile !== "string" || (binding !== target.bytes.toString()
     && !exactProfileScalarEdit(target.bytes.toString(), binding, oldProfile, candidate.profile))) throw new Error("Profile v1 binding footprint invalid.");
@@ -1563,10 +1694,12 @@ async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec,
     const info = await lstat(path);
     return {path, dev: info.dev, ino: info.ino};
   }));
-  const authority = { version: 1, registration, identities, ancestorIdentities, splice: splice.proof,
+  const authority = { version: 1, registration, identities, ancestorIdentities, splice: footprint,
     binding: {kind: "registered-profile-scalar", canonicalPath: registration.resource.canonicalPath,
       sourceSha256: registration.resource.sha256, finalSha256: createHash("sha256").update(binding).digest("hex")},
-    evidence: preflight.prepared.evidence.map(({observedAt, ...batch}) => batch) };
+    // Another agent's instruction file is not this write's resource: binding its evidence made
+    // applying one target invalidate every pending preview of the others.
+    evidence: evidence.map(({observedAt, ...batch}) => batch) };
   // The binding and its local source evidence change under our control. Freeze
   // only manager evidence and destination identity for the later write boundary.
   const managerPorts = { ...ports, evidenceProviders: ports.evidenceProviders.slice(0, 2) };
@@ -1637,29 +1770,37 @@ async function runProfileV1Preview(args: string[], silent = false) {
     }
     const plan = await planTarget(targetName, candidate, []);
     if (!plan) throw new Error("Target was skipped by repository safety check.");
+    // A linked destination is resolved once here; the preview binds the link and the file it names.
+    const link = await resolveDestinationLink(plan.destinationResolved);
+    const destinationPath = link?.resolved ?? plan.destinationResolved;
     const sourcePaths = [profilePath, ...profile.artifacts.map((artifact) => resolve(dirname(profilePath), artifact.ref))];
     const sources = await Promise.all(sourcePaths.map((path) => snapshotRegular(path)));
     const targetSnapshot = await snapshotRegular(installed.path);
-    const destinationSnapshot = await snapshotRegular(plan.destinationResolved, true);
+    const destinationSnapshot = await snapshotRegular(destinationPath, true);
     await assertProfileV1ResourceSeparation(targetSnapshot, destinationSnapshot, sources);
     const binding = renderProfileV1Binding(targetSnapshot.bytes, profilePath);
-    const authority = await profileV1Authority(installed, candidate, plan, targetSnapshot, destinationSnapshot, binding);
+    const legacyAdoption = assertLegacyRegionAdoption(targetName, installed.spec.profile, profilePath, profile.adoption, plan, destinationSnapshot.bytes);
+    const authority = await profileV1Authority(installed, candidate, plan, targetSnapshot, destinationSnapshot, binding, link);
     const authorityHash = authority.hash;
-    const intent = {target: targetName, destination: plan.destinationResolved, binding, finalContent: plan.finalContent, authorityHash};
+    const intent = {target: targetName, destination: destinationPath, binding, finalContent: plan.finalContent, authorityHash,
+      ...(link ? { destinationLink: { path: link.path, target: link.target } } : {})};
     previewPath = await persistProfileV1Preview(PATHS.runtimeHome, [...sources, targetSnapshot, destinationSnapshot], intent);
     hash = previewHash([...sources, targetSnapshot, destinationSnapshot], intent);
     const own = inspectManagedRegionBytes(destinationSnapshot.bytes).spans.find(span => span.owner === "gentlesmith");
     view = { bindingBefore: reviewBytes(targetSnapshot.bytes), bindingAfter: binding,
       controlledBefore: own ? reviewBytes(destinationSnapshot.bytes.subarray(own.range.utf8Start, own.range.utf8End)) : "",
-      controlledAfter: wrapManagedBlock(plan.composed), destination: plan.destinationResolved,
+      controlledAfter: plan.block, destination: plan.destinationResolved,
       display: { ...authority.displayPaths, profileName: profile.name, agent: installed.spec.agent,
-        instructionsBefore: guideInstructionBody(destinationSnapshot.bytes), instructionsAfter: guideInstructionBody(Buffer.from(wrapManagedBlock(plan.composed))),
+        instructionsBefore: guideInstructionBody(destinationSnapshot.bytes), instructionsAfter: guideInstructionBody(Buffer.from(plan.block)),
         requiresExactReview: guideInstructionBody(destinationSnapshot.bytes) === undefined || !Buffer.from(targetSnapshot.bytes.toString("utf8")).equals(targetSnapshot.bytes) } };
     if (installed.spec.profile !== profilePath) {
       changes.push({ kind: "binding", from: installed.spec.profile, to: profilePath });
     }
     if (plan.changeType !== "noop") {
       changes.push({ kind: "destination", path: plan.destinationResolved, action: plan.changeType });
+    } else if (legacyAdoption) {
+      // The reviewed replacement reproduces the region exactly; the transaction still records it.
+      changes.push({ kind: "destination", path: plan.destinationResolved, action: "replace-block", bytes: "unchanged" });
     }
   } catch (error) {
     changes = [];
@@ -1687,7 +1828,8 @@ async function runProfileV1Preview(args: string[], silent = false) {
   };
   if (silent) return { ...report, view };
   if (args.includes("--json")) {
-    console.log(JSON.stringify(report, null, 2));
+    const nextActionJson = conflicts.length === 0 && hash ? `${report.nextAction} --json` : undefined;
+    console.log(JSON.stringify({ ...report, nextActionJson }, null, 2));
     return { ...report, view };
   }
   console.log(`Profile v1 preview: ${report.profile} → ${targetName}`);

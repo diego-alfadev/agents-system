@@ -84,13 +84,13 @@ describe("Profile v1 sync", () => {
       const rendered = await readFile(join(home, ".last-rendered", "codex.md"), "utf8");
       expect(rendered).toContain("## Rule: Operating Safety");
       expect(rendered).toContain("## Workflow: Coolify Deploy");
-      expect(rendered).toContain("## Skill Reference: coolify-manager");
+      expect(rendered).toContain("## Skill Reference: Coolify Manager");
       expect(rendered).toContain("Use/load external skill `coolify-manager`");
-      expect(rendered).toContain("# Gentlesmith Profile");
-      expect(rendered).toContain("Portable Jarvis profile for coding agents.");
-      expect(rendered).toContain("Deploy and verify Coolify apps safely.");
-      expect(rendered).toContain("Requires skills:");
-      expect(rendered).toContain("Requires capabilities:");
+      expect(rendered).not.toContain("# Gentlesmith Profile");
+      expect(rendered).not.toContain("Portable Jarvis profile for coding agents.");
+      expect(rendered).not.toContain("Deploy and verify Coolify apps safely.");
+      expect(rendered).not.toContain("Requires skills:");
+      expect(rendered).not.toContain("Requires capabilities:");
       expect(rendered).not.toContain("Context7 capability");
     } finally {
       await rm(root, { recursive: true, force: true });

@@ -72,10 +72,10 @@ export async function runWizard(): Promise<void> {
 
   const unregistered: string[] = [];
   for (const target of await listInstalledTargets(PATHS)) {
-    if (result.snapshot.recommendations.targets.includes(target.name)
-      && !await readTargetRegistration(PATHS.runtimeHome, target.name)) {
-      unregistered.push(target.name);
-    }
+    if (!result.snapshot.recommendations.targets.includes(target.name)) continue;
+    // A drifted registration needs the same explicit review as a missing one; it must not abort the report.
+    const registered = await readTargetRegistration(PATHS.runtimeHome, target.name).catch(() => null);
+    if (!registered) unregistered.push(target.name);
   }
   if (unregistered.length > 0) {
     console.log("\nPreserved targets requiring registration:");

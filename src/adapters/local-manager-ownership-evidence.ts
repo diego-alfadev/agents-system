@@ -498,3 +498,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
+
+/** Narrows manager evidence to what can affect a write to `written`: it drops the claims,
+ * file snapshots and diagnostics that belong only to other carrier files (another agent's
+ * instruction file), and keeps everything else — the manager version and state sources, every
+ * diagnostic without a path, the batch state, and anything about `written` itself. Blocking
+ * evidence is unaffected: preflight decides on the full batches before this narrowing. */
+export function scopeManagerEvidenceToWrite<Batch extends Omit<OwnershipEvidenceBatch, "observedAt">>(
+  evidence: readonly Batch[],
+  written: readonly FilesystemIdentitySnapshot[],
+  carriers: readonly FilesystemIdentitySnapshot[],
+): Batch[] {
+  const own = new Set(written.flatMap(({ resourceKeys }) => resourceKeys));
+  const foreign = carriers.filter(({ resourceKeys }) => !resourceKeys.some((key) => own.has(key)));
+  const keys = new Set(foreign.flatMap(({ resourceKeys }) => resourceKeys));
+  const paths = new Set(foreign.flatMap(({ absolutePath, canonicalPath }) => [absolutePath, canonicalPath]));
+  return evidence.map((batch) => ({
+    ...batch,
+    claims: batch.claims.filter(({ resourceId }) => !keys.has(resourceId)),
+    sources: batch.sources.filter(({ path, identityKey }) => !paths.has(path) && !(identityKey && keys.has(identityKey))),
+    diagnostics: batch.diagnostics.filter(({ sourcePath }) => !sourcePath || !paths.has(sourcePath)),
+  }));
+}
