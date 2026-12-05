@@ -211,4 +211,37 @@ describe("coach exact-resource authority", () => {
     } finally { await rm(f.root, { recursive: true, force: true }); }
   });
 
+  test("refuses orphaned-region retirement before planning and no longer advertises it", async () => {
+    const f = await fixture();
+    try {
+      const original = Buffer.from("## Persona\nDelete exactly.\n## Rules\n<!-- gentle-ai:persona -->\nForeign.\n<!-- /gentle-ai:persona -->\n");
+      await writeFile(f.source, original);
+      const cli = (...args: string[]) => Bun.spawnSync({
+        cmd: [process.execPath, "run", join(import.meta.dir, "..", "bin", "distribute.ts"), ...args],
+        env: { ...process.env, HOME: f.input.homeDir, GENTLESMITH_HOME: f.input.runtimeHome, PATH: "" }, stdout: "pipe", stderr: "pipe",
+      });
+      const base = ["coach", "migrate", "--from", f.input.draftDir, "--target", "codex"];
+      for (const extra of [["--retire-orphaned-region", "gentle-ai:persona"], ["--retire-orphaned-region", "gentle-ai:persona", "--apply"]]) {
+        const refused = cli(...base, ...extra);
+        expect(refused.exitCode).not.toBe(0);
+        expect(refused.stderr.toString()).toContain(
+          "--retire-orphaned-region is unavailable until a gentle-ai binary has been audited for persona retirement",
+        );
+        expect(await readFile(f.source)).toEqual(original);
+        expect(await readFile(f.targetPath)).toEqual(f.target);
+        expect(await Bun.file(join(f.input.draftDir, "migration-previews", "codex.md")).exists()).toBe(false);
+      }
+
+      const preview = cli(...base, "--retire-section", "Persona");
+      expect([preview.exitCode, preview.stderr.toString()]).toEqual([0, ""]);
+      expect(preview.stdout.toString()).toContain("Apply after review:");
+      expect(preview.stdout.toString()).not.toContain("--retire-orphaned-region");
+      expect(preview.stdout.toString()).not.toContain("--expect-persona-proof-sha");
+      const help = cli("--help");
+      expect(help.exitCode).toBe(0);
+      expect(help.stdout.toString()).toContain("coach migrate");
+      expect(help.stdout.toString()).not.toContain("--retire-orphaned-region");
+    } finally { await rm(f.root, { recursive: true, force: true }); }
+  });
+
 });

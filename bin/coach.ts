@@ -13,6 +13,7 @@ import {
 } from "../src/application/coach-cleanup";
 import {
   AssessmentProposalError,
+  IncompleteAssessmentProposalError,
   buildHarnessAssessmentPrompt,
   runHarnessAssessment,
   writeAssessmentBundle,
@@ -123,7 +124,8 @@ export async function runCoach(args = process.argv.slice(3)): Promise<void> {
   }
 
   throw new Error(
-    `Unknown coach command: ${subcommand}. Try cleanup, assess, draft, migrate, retire-persona, or rollback.`,
+    `Unknown coach command: ${subcommand}. Try \`gentlesmith coach cleanup\`, \`gentlesmith coach assess\`, \`gentlesmith coach draft\`, `
+      + "`gentlesmith coach migrate`, `gentlesmith coach retire-persona`, or `gentlesmith coach rollback`.",
   );
 }
 
@@ -184,16 +186,17 @@ async function runDraftCommand(args: string[]): Promise<void> {
 }
 
 async function runMigrationCommand(args: string[]): Promise<void> {
+  if (args.includes("--retire-orphaned-region")) {
+    // Re-enabling needs more than an audited digest: the managed-region branch of
+    // planSynthesizedProfileMigration emits no operations and apply never compares expectedPersonaProofSha.
+    throw new Error("--retire-orphaned-region is unavailable until a gentle-ai binary has been audited for persona retirement. No files were changed.");
+  }
   const draftDir = resolve(resolveUserPath(requiredFlag(args, "--from")));
   const target = requiredFlag(args, "--target");
   const apply = args.includes("--apply");
   const retireSections = readRepeatedFlag(args, "--retire-section");
   if (retireSections.length !== args.filter((arg) => arg === "--retire-section").length) {
     throw new Error("Missing value for --retire-section.");
-  }
-  const retireManagedRegions = readRepeatedFlag(args, "--retire-orphaned-region");
-  if (retireManagedRegions.length !== args.filter((arg) => arg === "--retire-orphaned-region").length) {
-    throw new Error("Missing value for --retire-orphaned-region.");
   }
   const retireMarkedPersona = readFlag(args, "--retire-marked-persona");
   if (args.filter((arg) => arg === "--retire-marked-persona").length > 1) {
@@ -211,7 +214,6 @@ async function runMigrationCommand(args: string[]): Promise<void> {
     homeDir: homedir(),
     apply,
     retireSections,
-    retireManagedRegions,
     retireMarkedPersona,
     expectedPreviewSha: readFlag(args, "--expect-preview-sha"),
     expectedOperationSha: readFlag(args, "--expect-operation-sha"),
@@ -278,7 +280,6 @@ async function runMigrationCommand(args: string[]): Promise<void> {
       console.log(`  Exact deleted bytes (base64): ${Buffer.from(section.bytes).toString("base64")}`);
     }
   }
-  if (result.personaProofSha256) console.log(`Persona proof SHA-256: ${result.personaProofSha256}`);
   if (result.previewContent === undefined && result.previewBytes) {
     console.log(`Final migration preview (base64; exact bytes are in the preview file): ${Buffer.from(result.previewBytes).toString("base64")}`);
   }
@@ -300,20 +301,15 @@ async function runMigrationCommand(args: string[]): Promise<void> {
     const previewShaFlag = result.previewSha256
       ? ` --expect-preview-sha ${result.previewSha256}`
       : "";
-    const sourceShaFlag = (retireManagedRegions.length > 0 || retireSections.length > 0 || retireMarkedPersona) && result.sourceSha256
+    const sourceShaFlag = (retireSections.length > 0 || retireMarkedPersona) && result.sourceSha256
       ? ` --expect-source-sha ${result.sourceSha256}` : "";
     const retirementShaFlag = retireSections.length > 0 && result.retirementSha256
       ? ` --confirm-retirement-sha ${result.retirementSha256}` : "";
-    const personaProofShaFlag = retireManagedRegions.length > 0 && result.personaProofSha256
-      ? ` --expect-persona-proof-sha ${result.personaProofSha256}` : "";
-    const managedRegionFlags = retireManagedRegions
-      .map((regionId) => ` --retire-orphaned-region ${shellQuote(regionId)}`)
-      .join("");
     const manualMarkedPersonaFlags = retireMarkedPersona && result.manualMarkedPersonaSha256
       ? ` --retire-marked-persona ${shellQuote(retireMarkedPersona)} --confirm-marked-persona-sha ${result.manualMarkedPersonaSha256}`
       : "";
     console.log(
-      `Apply after review: gentlesmith coach migrate --from ${shellQuote(draftDir)} --target ${shellQuote(target)} --apply${previewShaFlag} --expect-operation-sha ${result.operationSha256}${sourceShaFlag}${retirementShaFlag}${personaProofShaFlag}${retirementFlags}${managedRegionFlags}${manualMarkedPersonaFlags}`,
+      `Apply after review: gentlesmith coach migrate --from ${shellQuote(draftDir)} --target ${shellQuote(target)} --apply${previewShaFlag} --expect-operation-sha ${result.operationSha256}${sourceShaFlag}${retirementShaFlag}${retirementFlags}${manualMarkedPersonaFlags}`,
     );
   } else {
     console.log("No live agent files were changed.");
@@ -416,6 +412,13 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
   const selection = await resolveConfiguredSelection(args, { allowOnboarding: process.stdin.isTTY });
   const engineId = selection.engine;
   const sourceBundle = readFlag(args, "--from");
+  if (sourceBundle) {
+    const conflicting = ["--current", "--goal", "--boundary", "--profiles", "--no-profiles"]
+      .filter((flag) => args.includes(flag));
+    if (conflicting.length > 0) {
+      throw new Error(`--from reuses the saved intent; remove ${conflicting.join(", ")} or run a fresh assessment.`);
+    }
+  }
   const assessmentInput = sourceBundle
     ? await loadAssessmentContext(sourceBundle)
     : await collectFreshAssessmentInput(args);
@@ -442,18 +445,25 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const bundle = await writeFailedAssessmentBundle(outDir, {
-      intent,
-      scan,
-      environmentEvidence,
-      prompt,
-      engine: engineId,
-      model: options.model,
-      error: message,
-      partialProposal: error instanceof AssessmentProposalError
-        ? error.proposal
-        : undefined,
-    });
+    let bundle;
+    try {
+      bundle = await writeFailedAssessmentBundle(outDir, {
+        intent,
+        scan,
+        environmentEvidence,
+        prompt,
+        engine: engineId,
+        model: options.model,
+        error: message,
+        partialProposal: error instanceof AssessmentProposalError
+          ? error.proposal
+          : undefined,
+        incompleteProposal: error instanceof IncompleteAssessmentProposalError,
+      });
+    } catch (saveError) {
+      const saveMessage = saveError instanceof Error ? saveError.message : String(saveError);
+      throw new Error(`${message}\nAssessment attempt could not be saved: ${saveMessage}`);
+    }
     throw new Error(`${message}\nAssessment attempt saved to ${bundle.directory}`);
   }
   const bundle = await writeAssessmentBundle(outDir, result);
@@ -555,12 +565,15 @@ async function resolveConfiguredSelection(
     throw new Error(`Unknown engine: ${engineValue}. Use one of: codex, claude, gemini, opencode.`);
   }
   const paths = resolveRuntimePaths();
-  let profile = await loadEngineProfile(paths.engineProfileFile);
-  let selection = resolveGenerationSelection({
-    explicitEngine: engineValue && isEngineId(engineValue) ? engineValue : undefined,
-    explicitModel: readFlag(args, "--model"),
-    profile,
-  });
+  const explicitEngine = engineValue && isEngineId(engineValue) ? engineValue : undefined;
+  const explicitModel = readFlag(args, "--model");
+  let profile;
+  try {
+    profile = await loadEngineProfile(paths.engineProfileFile);
+  } catch (error) {
+    if (!explicitEngine || !explicitModel?.trim()) throw error;
+  }
+  let selection = resolveGenerationSelection({ explicitEngine, explicitModel, profile });
   if (!selection && options.allowOnboarding) {
     profile = await configureEngineProfile();
     selection = resolveGenerationSelection({ profile });
