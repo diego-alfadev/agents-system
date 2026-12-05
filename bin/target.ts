@@ -8,6 +8,8 @@ import {
   resolveRuntimePaths,
   saveInstalledTarget,
   createInstalledTarget,
+  detectExistingTargetTemplates,
+  resolveUserPath,
   targetRegistrationReviewCommand,
   ensureRuntimeState,
   removeInstalledTarget,
@@ -20,6 +22,8 @@ function usage(): never {
   console.log("Usage:");
   console.log("  gentlesmith target list");
   console.log("  gentlesmith target add <template>");
+  console.log("  gentlesmith target add --from-existing [<template>]");
+  console.log("      installs and registers each built-in target whose destination already holds Gentlesmith output");
   console.log("  gentlesmith target enable <name>");
   console.log("  gentlesmith target disable <name>");
   console.log("  gentlesmith target remove <name>");
@@ -64,7 +68,16 @@ async function addTarget(templateName?: string): Promise<void> {
 
   const installed = await loadInstalledTarget(paths, templateName);
   if (installed) {
-    if (!await readTargetRegistration(paths.runtimeHome, templateName)) {
+    let registration;
+    try {
+      registration = await readTargetRegistration(paths.runtimeHome, templateName);
+    } catch (error) {
+      console.log(`Target already installed: ${templateName}`);
+      console.log(`Registration could not be verified: ${error instanceof Error ? error.message : String(error)}`);
+      console.log(`Review registration: ${targetRegistrationReviewCommand(paths, templateName)}`);
+      return;
+    }
+    if (!registration) {
       console.log(`Target already installed but not registered: ${templateName}`);
       console.log("Definition preserved; adoption requires explicit review.");
       console.log(`Review registration: ${targetRegistrationReviewCommand(paths, templateName)}`);
@@ -77,6 +90,39 @@ async function addTarget(templateName?: string): Promise<void> {
   const spec = await cloneTemplateTarget(paths, templateName);
   await createInstalledTarget(paths, templateName, spec);
   console.log(`Installed target: ${templateName}`);
+}
+
+/** Earlier Gentlesmith output already names the file it was written to; registering the matching
+ * built-in target is what lets adopt take that region over. Only managed-block and prepend
+ * templates qualify, since adopt and Profile v1 support no other mode. */
+async function addTargetsFromExisting(only?: string): Promise<void> {
+  const paths = resolveRuntimePaths();
+  await ensureRuntimeState(paths);
+  if (only !== undefined) {
+    const known = (await listTargetTemplates(paths)).map(({ name }) => name);
+    if (!known.includes(only)) throw new Error(`unknown template ${only}; known: ${known.join(", ")}`);
+  }
+  const qualifies = ({ name, spec }: { name: string; spec: TargetSpec }) =>
+    (spec.mode === "managed-block" || spec.mode === "prepend") && (only === undefined || name === only);
+  const scan = await detectExistingTargetTemplates(paths);
+  const detected = scan.detected.filter(qualifies);
+  const failures = scan.failures.filter(({ template }) => qualifies(template));
+  if (detected.length === 0 && failures.length === 0) {
+    console.log(only === undefined
+      ? "No built-in target destination holds Gentlesmith output; nothing was installed."
+      : `The ${only} target destination holds no Gentlesmith output (or ${only} is not a managed-block/prepend template); nothing was installed.`);
+    return;
+  }
+  for (const template of detected) {
+    console.log(`Detected Gentlesmith output: ${template.name} → ${resolveUserPath(template.spec.destination)}`);
+    await addTarget(template.name);
+  }
+  if (detected.length > 0) console.log(`Next: gentlesmith adopt --target <name> previews taking over the region; no agent file was changed.`);
+  if (failures.length > 0) {
+    throw new Error(["Some built-in target destinations exist but could not be read, so whether they hold Gentlesmith output is unknown; nothing was installed for them:",
+      ...failures.map(({ template, path, code, message }) => `  ${template.name}: cannot read ${path} (${code}): ${message}`),
+      "Restore read access or fix the path, then run gentlesmith target add --from-existing again."].join("\n"));
+  }
 }
 
 async function setTargetEnabled(name: string | undefined, enabled: boolean): Promise<void> {
@@ -172,6 +218,11 @@ export async function runTarget(args: string[]): Promise<void> {
       await listTargets();
       return;
     case "add":
+      if (name === "--from-existing") {
+        if (args.length > 3 || args[2]?.startsWith("--")) usage();
+        await addTargetsFromExisting(args[2]);
+        return;
+      }
       await addTarget(name);
       return;
     case "enable":

@@ -110,6 +110,8 @@ describe("assessment environment evidence", () => {
         name: "jarvis",
         include: ["persona/jarvis", "integrations/engram"],
       });
+      expect(evidence.gentlesmith.profiles[0]).not.toHaveProperty("description");
+      expect(JSON.stringify(evidence)).not.toContain("Portable Jarvis");
       expect(evidence.gentlesmith.targets[0]).toMatchObject({
         resolvedDestination: agentsPath,
         destinationFileIdentity: evidence.instructionOwnership[0].fileIdentity,

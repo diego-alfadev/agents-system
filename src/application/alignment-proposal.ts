@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { GenerationEngine, GenerationOptions } from "./generation-engine";
 import {
@@ -15,7 +15,7 @@ import {
   collectAssessmentEnvironmentEvidence,
   type AssessmentEnvironmentEvidence,
 } from "./assessment-evidence";
-import { createProfileDraftFromAssessment, type ProfileDraftResult } from "./profile-draft";
+import { createProfileDraftFromAssessment, publishStagedDirectory, type ProfileDraftResult } from "./profile-draft";
 import { scanAgentSetup, type ScanSetupResult } from "./scan-setup";
 
 export interface CreateAlignmentProposalInput {
@@ -128,6 +128,7 @@ export async function createAlignmentProposal(
         partialProposal: error instanceof IncompleteAssessmentProposalError
           ? error.proposal
           : undefined,
+        incompleteProposal: error instanceof IncompleteAssessmentProposalError,
       }),
     );
     throw new AlignmentProposalError(
@@ -205,7 +206,7 @@ async function finalizeAssessmentStage(
 ): Promise<void> {
   try {
     await writeBundle();
-    await rename(stageDir, finalDir);
+    await publishStagedDirectory(stageDir, finalDir);
   } catch (error) {
     await rm(stageDir, { recursive: true, force: true });
     throw error;

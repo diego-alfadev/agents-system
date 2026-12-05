@@ -268,6 +268,7 @@ export async function runGuideCheck(args: string[], check: (target?: string) => 
     write(`  Why: ${visible(entry.reason)}`);
     write(`  Next: ${entry.next.command === null ? "none" : visible(entry.next.command)}`);
     write(`  Changes: ${visible(entry.next.writes)}`);
+    if (entry.later) write(`  Later: ${visible(entry.later)}`);
   }
   write("\nThis check changed nothing. Each next command keeps its own preview and consent steps.");
 }

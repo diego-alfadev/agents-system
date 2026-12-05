@@ -421,7 +421,7 @@ describe("Profile v1 target preview", () => {
     }
   });
 
-  test("fails closed on a final destination symlink instead of offering actionable changes", async () => {
+  test("fails closed on a destination symlink that leaves the home directory instead of offering actionable changes", async () => {
     const state = await fixture();
     try {
       const outside = join(state.root, "outside.md");
@@ -434,7 +434,7 @@ describe("Profile v1 target preview", () => {
       expect(result.exitCode).toBe(0);
       const report = JSON.parse(result.stdout.toString());
       expect(report.changes).toEqual([]);
-      expect(report.conflicts.join(" ")).toContain("final-symlink");
+      expect(report.conflicts.join(" ")).toContain("outside your home directory");
       expect(await readFile(state.target)).toEqual(targetBefore);
       expect(await readFile(outside)).toEqual(outsideBefore);
       expect(existsSync(join(state.runtime, ".last-rendered"))).toBe(false);

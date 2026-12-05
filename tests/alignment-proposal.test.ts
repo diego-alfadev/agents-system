@@ -286,9 +286,10 @@ describe("alignment proposal", () => {
           includeProfileSuggestions: false,
         },
         engine: fakeEngine(),
-      }, dependencies)).rejects.toThrow();
+      }, dependencies)).rejects.toThrow("EEXIST");
 
       expect((await readdir(assessmentRoot)).filter((name) => name.includes(".tmp-"))).toEqual([]);
+      expect(await readdir(finalDir)).toEqual([]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

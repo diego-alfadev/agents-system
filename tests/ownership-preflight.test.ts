@@ -106,6 +106,23 @@ describe("ownership preflight", () => {
     expect(result.diagnostics.map(({ code }) => code)).toContain("whole-file-intersection");
   });
 
+  test("blocks a foreign whole-file claim on any alias of the inspected file", async () => {
+    const foreign = whole("foreign", "owner:b");
+    foreign.resourceId = "path:/tmp/target";
+    const result = await prepareOwnershipPreflight({
+      operationId: "sync-alias",
+      claims: [{ claim: region("planned", "owner:a", "persona"), identityInput: "target" }],
+    }, {
+      filesystem: filesystem({ target: {
+        absolutePath: "/tmp/target", resourceKeys: ["inode:1:7", "path:/tmp/target"], blocked: false, diagnostics: [],
+      } }),
+      evidenceProviders: [provider(batch("external", [foreign]))],
+    });
+
+    expect(result.outcome).toBe("block");
+    expect(result.diagnostics.map(({ code }) => code)).toContain("whole-file-intersection");
+  });
+
   test("fails closed for unsafe identities and implicated stale evidence", async () => {
     const result = await prepareOwnershipPreflight({
       operationId: "unsafe",

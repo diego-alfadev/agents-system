@@ -55,6 +55,20 @@ export async function runImport(args = process.argv.slice(3)): Promise<void> {
   if (parsed.force) {
     throw new Error("--force cannot bypass import ownership. Use the claim-bound audited override shown by the command.");
   }
+  const hasOverride = Boolean(parsed.ownershipOverride || parsed.overrideReason);
+  if (source.disposition === "safe" && hasOverride) {
+    throw new Error("Ownership override was supplied for a source that does not require one.");
+  }
+  if (source.disposition !== "safe" && (!parsed.ownershipOverride || !parsed.overrideReason)) {
+    throw new Error([
+      source.disposition === "generated"
+        ? `Refusing to import generated agent output: ${sourcePath}`
+        : `Refusing to import foreign-only managed agent output: ${sourcePath}`,
+      "Review it, then rerun with:",
+      `  --ownership-override ${source.claim!.claimId}@${source.snapshot.sha256}`,
+      "  --override-reason \"why this generated source should be assimilated\"",
+    ].join("\n"));
+  }
   const plan = await planModularizeAgentsProfile({
     sourcePath,
     outDir,
@@ -68,26 +82,12 @@ export async function runImport(args = process.argv.slice(3)): Promise<void> {
     || plannedSource.identityKey !== source.snapshot.identityKey) {
     throw new Error(`Import source changed between inspection and planning: ${sourcePath}`);
   }
-  const hasOverride = Boolean(parsed.ownershipOverride || parsed.overrideReason);
-  if (source.disposition === "safe" && hasOverride) {
-    throw new Error("Ownership override was supplied for a source that does not require one.");
-  }
   let receiptPath: string | undefined;
   if (source.disposition !== "safe") {
-    if (!parsed.ownershipOverride || !parsed.overrideReason) {
-      throw new Error([
-        source.disposition === "generated"
-          ? `Refusing to import generated agent output: ${sourcePath}`
-          : `Refusing to import foreign-only managed agent output: ${sourcePath}`,
-        "Review it, then rerun with:",
-        `  --ownership-override ${source.claim!.claimId}@${source.snapshot.sha256}`,
-        "  --override-reason \"why this generated source should be assimilated\"",
-      ].join("\n"));
-    }
     const paths = resolveRuntimePaths();
     const authorization = await authorizeImportOwnershipOverride({
-      token: parsed.ownershipOverride,
-      reason: parsed.overrideReason,
+      token: parsed.ownershipOverride!,
+      reason: parsed.overrideReason!,
       claim: source.claim!,
       source: source.snapshot,
       auditRoot: join(paths.runtimeHome, "audit", "ownership-overrides"),

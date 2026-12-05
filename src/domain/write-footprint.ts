@@ -63,7 +63,8 @@ export function proveWriteFootprint(input: WriteFootprintInput): WriteFootprintD
     return deny("canonical-source-identity-unverified");
   }
   if (new Set(input.evidence.map(({ providerId }) => providerId)).size !== input.evidence.length
-    || input.evidence.some(({ state }) => state === "stale" || state === "malformed" || state === "unsupported")) {
+    || input.evidence.some(({ state, diagnostics }) => state === "stale" || state === "malformed" || state === "unsupported"
+      || diagnostics.some(({ severity }) => severity === "block"))) {
     return deny("ownership-evidence-invalid");
   }
 
