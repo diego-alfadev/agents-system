@@ -185,8 +185,8 @@ export async function runForge(args = process.argv.slice(3)): Promise<void> {
   console.log(`\nForged profile: ${plan.profileName}`);
   console.log("Next steps:");
   console.log("  1. Review generated fragments in ~/.gentlesmith/fragments-local/");
-  console.log(`  2. Preview switch: gentlesmith apply ${plan.profileName}`);
-  console.log(`  3. Apply switch:   gentlesmith apply ${plan.profileName} --apply`);
+  console.log("  2. This legacy profile is review-only in the beta; create a Profile v1 manifest before deployment.");
+  console.log("  3. For managed-block/prepend targets, use `gentlesmith v1 preview --json` and its hash-bound nextAction.");
 }
 
 async function writeForgeBundle(args: ForgeArgs, snapshot: DiscoverySnapshot, bootstrapProfileName: string): Promise<void> {
@@ -232,8 +232,8 @@ async function writeForgeBundle(args: ForgeArgs, snapshot: DiscoverySnapshot, bo
   console.log(`  1. Open ${join(outDir, "handoff.md")} with your coding agent.`);
   console.log(`  2. Let it create/refine profile: ${targetProfileName}`);
   console.log(`  3. Review: gentlesmith export --profile ${targetProfileName}`);
-  console.log(`  4. Preview: gentlesmith apply ${targetProfileName.replace(/^local-/, "")}`);
-  console.log(`  5. Apply:  gentlesmith apply ${targetProfileName.replace(/^local-/, "")} --apply`);
+  console.log("  4. This legacy profile draft is review-only in the beta; create a Profile v1 manifest before deployment.");
+  console.log("  5. For managed-block/prepend targets, use `gentlesmith v1 preview --json` and its hash-bound nextAction.");
 
   if (args.openWith) {
     openForgeHandoff(args.openWith, outDir, join(outDir, "handoff.md"));

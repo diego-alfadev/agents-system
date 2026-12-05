@@ -19,11 +19,14 @@ import {
   listTargetTemplates,
   markRuntimeInitialized,
   resolveRuntimePaths,
-  saveInstalledTarget,
+  createInstalledTarget,
+  targetRegistrationReviewCommand,
   writeRuntimeFile,
   type RuntimePaths,
 } from "./runtime";
 import { discoverRuntime, summarizeDiscovery, writeDiscoverySnapshot, type DiscoverySnapshot } from "./discovery";
+
+import { readTargetRegistration } from "../src/application/target-registration";
 
 const PATHS = resolveRuntimePaths();
 
@@ -65,6 +68,21 @@ export async function runWizard(): Promise<void> {
     for (const target of result.installedTargets) console.log(`  - ${target}`);
   } else {
     console.log("Installed targets: no changes");
+  }
+
+  const unregistered: string[] = [];
+  for (const target of await listInstalledTargets(PATHS)) {
+    if (!result.snapshot.recommendations.targets.includes(target.name)) continue;
+    // A drifted registration needs the same explicit review as a missing one; it must not abort the report.
+    const registered = await readTargetRegistration(PATHS.runtimeHome, target.name).catch(() => null);
+    if (!registered) unregistered.push(target.name);
+  }
+  if (unregistered.length > 0) {
+    console.log("\nPreserved targets requiring registration:");
+    for (const name of unregistered) {
+      console.log(`  - ${name}: not adopted automatically`);
+      console.log(`    Review registration: ${targetRegistrationReviewCommand(PATHS, name)}`);
+    }
   }
 
   console.log("\nDiscovery:");
@@ -116,17 +134,10 @@ async function ensureRecommendedTargets(
     const current = installed.get(targetName);
     const templateSpec = await cloneTemplateTarget(paths, targetName);
 
-    if (current) {
-      await saveInstalledTarget(paths, targetName, {
-        ...current.spec,
-        sourceTemplate: current.spec.sourceTemplate ?? templateSpec.sourceTemplate ?? targetName,
-        profile: current.spec.profile || profileName,
-        enabled: current.spec.enabled ?? templateSpec.enabled ?? true,
-      });
-      continue;
-    }
+    // Existing target bytes are user state: never rewrite or silently register them.
+    if (current) continue;
 
-    await saveInstalledTarget(paths, targetName, { ...templateSpec, profile: profileName });
+    await createInstalledTarget(paths, targetName, { ...templateSpec, profile: profileName });
     added.push(targetName);
   }
 

@@ -26,6 +26,12 @@ describe("Profile v1 export", () => {
       const catalog = JSON.parse(await readFile(join(out, "catalog.json"), "utf8"));
       expect(catalog.kind).toBe("profile-v1");
       expect(catalog.capabilities.map((capability: { id: string }) => capability.id)).toEqual(["context7", "coolify-api"]);
+      expect(catalog.skills).toEqual([expect.objectContaining({
+        id: "coolify-manager",
+        provider: "skills.sh",
+        ownership: "external",
+        portability: "reinstallable",
+      })]);
       expect(catalog.portability.exportable).toBe(false);
       expect(catalog.portability.issues).toContainEqual(expect.objectContaining({
         kind: "capability",

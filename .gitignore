@@ -17,3 +17,4 @@ presets/local-*.yaml
 .gentlesmith-v1-draft*/
 .gentlesmith-smoke*/
 .gentlesmith-assessments/
+.gentlesmith-drafts/
