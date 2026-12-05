@@ -1,10 +1,11 @@
 import { link } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, open, readFile, mkdir, rename, rm, unlink, realpath } from "node:fs/promises";
+import { lstat, open, readdir, readFile, mkdir, rename, rm, unlink, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { readTargetRegistration, transitionTargetRegistration, withTargetRegistrationLock, withTargetRegistrationRecoveryLock } from "./target-registration";
 import { inspectFilesystemIdentity } from "../adapters/node-filesystem-identity";
+import { assertDestinationLinkUnchanged, isDestinationLinkBinding, type DestinationLinkBinding } from "../adapters/destination-link";
 
 
 import { snapshotRegular, type Snapshot } from "../adapters/regular-file-snapshot";
@@ -59,7 +60,9 @@ async function restore(snapshot: Snapshot): Promise<Snapshot> {
     return restored;
   }
 }
-export type ProfileV1Intent = { target: string; destination: string; finalContent: string; binding: string; authorityHash: string; operation?: string; finalBytesBase64?: string };
+/** `destination` is the file written; when the configured path is a symbolic link,
+ * `destinationLink` binds that link's path and text and `destination` is the file it resolved to. */
+export type ProfileV1Intent = { target: string; destination: string; finalContent: string; binding: string; authorityHash: string; operation?: string; finalBytesBase64?: string; destinationLink?: DestinationLinkBinding };
 
 /** Coach carries raw final bytes canonically, never a replacement-character text
  * round trip. Existing Profile v1 text callers keep their unchanged representation. */
@@ -92,6 +95,13 @@ export async function persistProfileV1Preview(runtimeHome: string, files: readon
 export async function assertProfileV1Preview(runtimeHome: string, hash: string, files: readonly Snapshot[], intent: ProfileV1Intent): Promise<void> {
   const path = await previewArtifact(runtimeHome, intent.target, hash);
   if (!(await snapshotRegular(path)).bytes.equals(previewBytes(files, intent))) throw new Error("Persisted Profile v1 preview drifted or was tampered.");
+}
+/** The sealed intent of a persisted preview, or undefined when it is absent or unreadable. Diagnostic only. */
+export async function readPersistedProfileV1Intent(runtimeHome: string, target: string, hash: string): Promise<ProfileV1Intent | undefined> {
+  try {
+    const raw = JSON.parse((await snapshotRegular(join(runtimeHome, "previews", "profile-v1", `${target}-${hash}.json`))).bytes.toString());
+    return raw?.sha256 === digest(JSON.stringify(raw.payload)) ? raw.payload.intent as ProfileV1Intent : undefined;
+  } catch { return undefined; }
 }
 
 type Journal = {
@@ -166,7 +176,7 @@ export async function applyProfileV1Transaction(args: {
   runtimeHome: string; targetName: string; target: Snapshot; destination: Snapshot;
   binding: string; finalContent: string; expectedHash: string; sources: readonly Snapshot[];
   authorityHash: string; operation?: string; finalBytesBase64?: string; validate: () => Promise<void>;
-  validateDestination: () => Promise<void>;
+  validateDestination: () => Promise<void>; destinationLink?: DestinationLinkBinding;
 }): Promise<void> {
   // Preparation is private and cannot mutate public resources. Its unique token
   // attributes a retained shared lock even if no canonical journal was published.
@@ -192,9 +202,13 @@ async function applyLocked(args: {
   runtimeHome: string; targetName: string; target: Snapshot; destination: Snapshot;
   binding: string; finalContent: string; expectedHash: string; sources: readonly Snapshot[];
   authorityHash: string; operation?: string; finalBytesBase64?: string; validate: () => Promise<void>;
-  validateDestination: () => Promise<void>;
+  validateDestination: () => Promise<void>; destinationLink?: DestinationLinkBinding;
 }): Promise<void> {
-  const { runtimeHome, targetName, target, destination, binding, finalContent, expectedHash, sources, authorityHash, operation, finalBytesBase64, validate } = args;
+  const { runtimeHome, targetName, target, destination, binding, finalContent, expectedHash, sources, authorityHash, operation, finalBytesBase64, destinationLink } = args;
+  const validate = async () => {
+    if (destinationLink) await assertDestinationLinkUnchanged(destinationLink, destination.path);
+    await args.validate();
+  };
   const txRoot = join(runtimeHome, "transactions", "profile-v1");
   const tx = join(txRoot, targetName);
   const completedPath = join(txRoot, "completed", `${targetName}-${expectedHash}`);
@@ -224,7 +238,7 @@ async function applyLocked(args: {
     registrationBefore = (await snapshotRegular(registrationPath)).bytes;
     identities = await Promise.all([target, destination, ...sources].map(f => boundIdentity(f.path)));
     const fresh = await Promise.all([...sources, target, destination].map((file) => snapshotRegular(file.path, !file.exists)));
-    const currentHash = previewHash(fresh, { target: targetName, destination: destination.path, binding, finalContent, authorityHash, ...(operation ? {operation} : {}), ...(finalBytesBase64 !== undefined ? {finalBytesBase64} : {}) });
+    const currentHash = previewHash(fresh, { target: targetName, destination: destination.path, binding, finalContent, authorityHash, ...(operation ? {operation} : {}), ...(finalBytesBase64 !== undefined ? {finalBytesBase64} : {}), ...(destinationLink ? {destinationLink} : {}) });
     if (currentHash !== expectedHash) throw new Error("Profile v1 preview drifted before transaction write.");
     await durableWrite(join(preparationPath, "registration.before"), registrationBefore, 0o600);
     await durableWrite(join(preparationPath, "target.before"), target.bytes, 0o600);
@@ -289,6 +303,7 @@ async function applyLocked(args: {
         await assertUnchanged(destination);
         // Binding/registration changed under our control. Recheck the frozen
         // destination permission, not the now-obsolete whole-plan authority.
+        if (destinationLink) await assertDestinationLinkUnchanged(destinationLink, destination.path);
         await args.validateDestination();
       });
       await assertStillOwned(destination.path, finalBytes, destination.exists ? destination.mode : 0o644);
@@ -597,7 +612,7 @@ export async function rollbackCompletedProfileV1Transaction(runtimeHome: string,
 /** The selected completed transaction is the authority for this inverse only.
  * Manager/path scope is supplied by the CLI, never inferred from empty claims. */
 export type ProfileV1UndoResources = {
-  target: Snapshot; destination: Snapshot; sources: Snapshot[];
+  target: Snapshot; destination: Snapshot;
   targetBefore: Snapshot; destinationBefore: Snapshot; originalIntent: ProfileV1Intent;
 };
 type UndoAuthority = { hash: string; validateDestination: () => Promise<void> };
@@ -640,6 +655,7 @@ async function readUndoEvidence(runtimeHome: string, name: string, hash: string)
   if (!intent || intent.operation !== undefined || intent.finalBytesBase64 !== undefined
     || intent.target !== name || intent.destination !== j.destination || intent.authorityHash !== j.authorityHash
     || typeof intent.binding !== "string" || typeof intent.finalContent !== "string"
+    || (intent.destinationLink !== undefined && !isDestinationLinkBinding(intent.destinationLink))
     || p.sha256 !== digest(JSON.stringify(p.payload))
     || !persisted.bytes.equals(Buffer.from(JSON.stringify(p) + "\n"))
     || digest(JSON.stringify({ version: 1, files: p.payload.files, intent: { ...intent,
@@ -662,15 +678,161 @@ async function readUndoEvidence(runtimeHome: string, name: string, hash: string)
     || j.destinationBeforeIdentity.sha256 !== j.destinationBeforeSha256 || j.destinationBeforeIdentity.mode !== j.destinationMode) {
     throw new Error("Tampered completed Profile v1 undo backup/registration.");
   }
-  const sources = await Promise.all(j.sources.map(f => snapshotRegular(f.path)));
-  if (JSON.stringify(sources.map(signature)) !== JSON.stringify(j.sources)) throw new Error("Profile v1 undo source drift.");
-  await assertBoundIdentities(j.identities);
+  // Undo restores from sealed backups and never reads profile sources, so their
+  // identities and bytes are neither checked nor bound into the undo preview:
+  // editing or removing them after the apply is not drift for this inverse.
+  const identities = j.identities.filter(f => f.path === j.target || f.path === j.destination);
+  await assertBoundIdentities(identities);
+  if (intent.destinationLink) await assertDestinationLinkUnchanged(intent.destinationLink, j.destination);
   const target = await snapshotRegular(j.target), destination = await snapshotRegular(j.destination, true);
-  await assertProfileV1ResourceSeparation(target, destination, sources);
-  const resources: ProfileV1UndoResources = { target, destination, sources, originalIntent: intent,
+  await assertProfileV1ResourceSeparation(target, destination, []);
+  const resources: ProfileV1UndoResources = { target, destination, originalIntent: intent,
     targetBefore: { ...targetBackup, path: j.target, mode: j.targetMode },
     destinationBefore: { ...destinationBackup, path: j.destination, mode: j.destinationMode } };
-  return { tx, j, a, assets, registrationBefore, registrationAfter, resources };
+  return { tx, j, a, assets, identities, registrationBefore, registrationAfter, resources };
+}
+
+export type ProfileV1UndoneSince = { transaction: string; undoneAt: string };
+
+/** Undo previews seal only the undone transaction hashes; older previews sealed
+ * `{ transaction, undoneAt }` objects, which are read back by their hash. */
+function undoneTransactions(payload: { undoneSince?: unknown }): string[] {
+  const entries = Array.isArray(payload.undoneSince) ? payload.undoneSince : [];
+  const hashes = entries.map(entry => typeof entry === "string" ? entry : (entry as { transaction?: unknown })?.transaction);
+  if (!hashes.every(validDigest)) throw new Error("Profile v1 undo refused: invalid undoneSince evidence in a sealed undo preview.");
+  return hashes as string[];
+}
+
+/** `undoneAt` is display-only, never hashed: receipts sealed before it was
+ * recorded fall back to their file's mtime, which can change without drift.
+ * Every hash is on the proven chain, so a missing or tampered receipt is an
+ * evidence failure, not a missing timestamp. */
+async function describeUndone(runtimeHome: string, name: string, hashes: string[]): Promise<ProfileV1UndoneSince[]> {
+  return Promise.all(hashes.map(async transaction => {
+    const path = join(runtimeHome, "transactions", "profile-v1", "completed", `${name}-${transaction}`, "undo.applied.json");
+    try {
+      const file = await snapshotRegular(path);
+      const { payload } = await readSealedUndo(path);
+      return { transaction, undoneAt: typeof payload.undoneAt === "string" ? payload.undoneAt : new Date(file.mtimeMs).toISOString() };
+    } catch (error) {
+      throw new Error(`Profile v1 undo refused: undo receipt of transaction ${transaction} at ${path} cannot be verified; inspect it before undoing. Cause: ${String(error)}`);
+    }
+  }));
+}
+
+/** Undo of T is allowed only while the target and destination hold exactly the
+ * bytes/mode T left and the registration record is T's own, or was reached from
+ * it solely by sealed undos of later transactions in reverse order. Identity
+ * (inode/mtime/ctime) is not compared: every Gentlesmith write replaces inodes. */
+async function proveUndoBase(runtimeHome: string, name: string, hash: string, registrationPath: string,
+  a: { registrationSha256: string; files: ReturnType<typeof signature>[] }, resources: ProfileV1UndoResources) {
+  const foreign = (path: string) => new Error(`Profile v1 undo refused: ${path} no longer holds the bytes transaction ${hash} left; `
+    + `something outside Gentlesmith changed it. Restore those bytes (or keep the change and do not undo ${hash}).`);
+  const left = (file: Snapshot, expected: ReturnType<typeof signature> | undefined) => !!expected && expected.path === file.path
+    && file.exists && expected.exists && digest(file.bytes) === expected.sha256 && file.mode === expected.mode;
+  // The chain is walked first so a still-applied later transaction is reported
+  // as such, not as a foreign change of the bytes it legitimately wrote.
+  const record = await snapshotRegular(registrationPath, true);
+  if (!record.exists) throw new Error(`Profile v1 undo refused: registration record ${registrationPath} is missing; inspect target ${name} before undoing.`);
+  const recordHash = digest(record.bytes);
+  // Other completed transactions are read only when the record moved on. A
+  // transaction applies over exactly one registration record, so it can follow a
+  // walk step only if its record-before is that step's record. Unverifiable
+  // evidence (unsealed, tampered or mis-bound journal) is provably off the path
+  // only when journal.json still parses and names a valid record-before that
+  // differs from every record the walk steps from; such evidence is a warning.
+  // Otherwise its record-before is unknown (journal missing, unreadable or without
+  // a valid digest) and it could follow any step, so every step refuses while it
+  // exists. The record-before of a tampered journal is read from unsealed bytes:
+  // rewriting it hides the directory exactly as deleting it would, which no check
+  // here can detect either. A directory with no entries was never a transaction
+  // (publication renames a fully prepared directory) and is ignored.
+  const completed = join(runtimeHome, "transactions", "profile-v1", "completed");
+  const later = new Map<string, { hash: string; tx: string }[]>();
+  const unverified: { hash: string; tx: string; recordBefore?: string }[] = [];
+  if (a.registrationSha256 !== recordHash) for (const entry of await readdir(completed)) {
+    const match = new RegExp(`^${name}-([a-f0-9]{64})$`).exec(entry);
+    if (!match || match[1] === hash) continue;
+    const tx = join(completed, entry);
+    let recordBefore: string | undefined;
+    try {
+      const journal = await snapshotRegular(join(tx, "journal.json"), true);
+      if (!journal.exists) {
+        if ((await readdir(tx)).length === 0) continue;
+        throw new Error("journal");
+      }
+      const j = JSON.parse(journal.bytes.toString()) as Journal;
+      if (validDigest(j?.registrationBeforeSha256)) recordBefore = j.registrationBeforeSha256;
+      if ((await snapshotRegular(join(tx, "journal.sha256"))).bytes.toString() !== digest(journal.bytes) + "\n") throw new Error("seal");
+      if (j.targetName !== name || j.previewHash !== match[1] || !recordBefore) throw new Error("binding");
+      later.set(recordBefore, [...later.get(recordBefore) ?? [], { hash: match[1]!, tx }]);
+    } catch { unverified.push({ hash: match[1]!, tx, ...(recordBefore ? { recordBefore } : {}) }); }
+  }
+  const undone: string[] = [];
+  const visited = new Set([hash]);
+  let cursor = a.registrationSha256;
+  while (cursor !== recordHash) {
+    const next = (later.get(cursor) ?? []).filter(candidate => !visited.has(candidate.hash));
+    const suspects = unverified.filter(u => u.recordBefore === undefined || u.recordBefore === cursor);
+    if (next.length === 0 && suspects.length > 0) {
+      throw new Error(`Profile v1 undo refused: registration record ${registrationPath} cannot be traced back to transaction ${hash}; `
+        + `completed evidence of transaction(s) ${suspects.map(u => `${u.hash} at ${u.tx}`).join(", ")} is unreadable or tampered `
+        + "and may be on that path. Inspect it before undoing.");
+    }
+    if (suspects.length > 0) {
+      throw new Error(`Profile v1 undo refused: transaction(s) ${next.map(c => `${c.hash} at ${c.tx}`).join(", ")} followed registration record ${cursor}, `
+        + `but unreadable or tampered completed evidence of transaction(s) ${suspects.map(u => `${u.hash} at ${u.tx}`).join(", ")} `
+        + "may have followed it too; inspect them before undoing.");
+    }
+    if (next.length === 0) {
+      throw new Error(`Profile v1 undo refused: registration record ${registrationPath} is neither the one transaction ${hash} left `
+        + "nor one reached only by Gentlesmith undos of later transactions; something outside Gentlesmith changed it. Inspect it before undoing.");
+    }
+    if (next.length > 1) throw new Error(`Profile v1 undo refused: transactions ${next.map(c => c.hash).join(", ")} all followed the same registration record; inspect them before undoing.`);
+    const { hash: laterHash, tx } = next[0]!;
+    visited.add(laterHash);
+    const receiptFile = await snapshotRegular(join(tx, "undo.applied.json"), true);
+    const startedFile = await snapshotRegular(join(tx, "undo.started"), true);
+    if (!receiptFile.exists && !startedFile.exists) {
+      // Undo runs newest first, so name the newest still-applied transaction after this one.
+      let newest = laterHash;
+      try {
+        for (const seen = new Set([hash, laterHash]); ;) {
+          const after = (await readUndoEvidence(runtimeHome, name, newest)).a.registrationSha256;
+          const following = (later.get(after) ?? []).filter(candidate => !seen.has(candidate.hash));
+          if (following.length !== 1 || (await snapshotRegular(join(following[0]!.tx, "undo.applied.json"), true)).exists) break;
+          newest = following[0]!.hash;
+          seen.add(newest);
+        }
+      } catch { /* unverifiable successors keep the last verified one */ }
+      throw new Error(`Profile v1 undo refused: later transaction ${laterHash} on target ${name} is still applied; `
+        + `undo newest first, starting with: gentlesmith v1 undo ${name} --transaction ${newest}`);
+    }
+    if (!receiptFile.exists) {
+      throw new Error(`Profile v1 undo refused: later transaction ${laterHash} on target ${name} has an undo that started but never finished; `
+        + `inspect retained evidence at ${tx} before undoing ${hash}. Automatic resume is unsupported.`);
+    }
+    if (!startedFile.exists) throw new Error(`Profile v1 undo refused: undo receipt for later transaction ${laterHash} has no start evidence at ${tx}; inspect it before undoing.`);
+    const receipt = (await readSealedUndo(receiptFile.path)).payload;
+    const started = (await readSealedUndo(startedFile.path)).payload;
+    if (receipt.version !== 1 || receipt.target !== name || receipt.transactionHash !== laterHash || !validDigest(receipt.undoHash)
+      || !validDigest(receipt.registrationSha256) || started.transactionHash !== laterHash || started.undoHash !== receipt.undoHash) {
+      throw new Error(`Profile v1 undo refused: invalid undo receipt for later transaction ${laterHash} at ${tx}; inspect it before undoing.`);
+    }
+    const reviewed = await readSealedUndo(join(runtimeHome, "previews", "profile-v1-undo", `${name}-${laterHash}-${receipt.undoHash}.json`));
+    if (receipt.previewSha256 !== digest(reviewed.bytes)) throw new Error(`Profile v1 undo refused: undo preview for later transaction ${laterHash} does not match its receipt.`);
+    undone.push(...undoneTransactions(reviewed.payload), laterHash);
+    cursor = receipt.registrationSha256;
+  }
+  const leftBy = (path: string) => a.files.find(file => file.path === path);
+  if (!left(resources.target, leftBy(resources.target.path))) throw foreign(resources.target.path);
+  if (!left(resources.destination, leftBy(resources.destination.path))) throw foreign(resources.destination.path);
+  const registration = await readTargetRegistration(runtimeHome, name);
+  if (!registration || registration.recordHash !== recordHash) {
+    throw new Error(`Profile v1 undo refused: registration record ${registrationPath} changed while it was read; preview again.`);
+  }
+  const warnings = unverified.map(u => `Ignored unreadable or tampered completed evidence of transaction ${u.hash} at ${u.tx}; it names a registration record the undo chain never passes through.`);
+  return { registrationBytes: record.bytes, undone, warnings };
 }
 
 function sealedUndoBytes(payload: unknown): Buffer {
@@ -686,23 +848,24 @@ async function readSealedUndo(path: string): Promise<{ bytes: Buffer; payload: a
 /** No partial-undo resume: once started, only a validated terminal receipt can replay. */
 export async function undoCompletedProfileV1Transaction(args: UndoArguments): Promise<{
   status: "preview" | "undone" | "unchanged"; target: string; transactionHash: string; undoHash: string;
-  previewPath: string; destination: string; restoreDestination: "bytes" | "absent"; receiptPath?: string;
+  previewPath: string; destination: string; restoreDestination: "bytes" | "absent"; undoneSince: ProfileV1UndoneSince[];
+  warnings: string[]; receiptPath?: string;
 }> {
   const { runtimeHome, targetName: name, transactionHash: hash } = args;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name) || !validDigest(hash)
     || (args.apply && !validDigest(args.expectedUndoHash))) throw new Error("Invalid exact Profile v1 undo confirmation/selector.");
   const execute = async () => {
     const data = await readUndoEvidence(runtimeHome, name, hash);
-    const { tx, j, a, assets, resources, registrationBefore, registrationAfter } = data;
+    const { tx, j, a, assets, identities, resources, registrationBefore } = data;
     await args.validateScope(resources);
     if ((await snapshotRegular(join(tx, "rollback.started"), true)).exists) throw new Error("Coach rollback evidence cannot authorize public v1 undo.");
     const started = await snapshotRegular(join(tx, "undo.started"), true);
     const receiptPath = join(tx, "undo.applied.json");
     const terminal = await snapshotRegular(receiptPath, true);
     const previewPath = (undoHash: string) => join(runtimeHome, "previews", "profile-v1-undo", `${name}-${hash}-${undoHash}.json`);
-    const result = (status: "preview" | "undone" | "unchanged", undoHash: string) => ({ status, target: name,
-      transactionHash: hash, undoHash, previewPath: previewPath(undoHash), destination: j.destination,
-      restoreDestination: j.destinationExisted ? "bytes" as const : "absent" as const });
+    const result = (status: "preview" | "undone" | "unchanged", undoHash: string, undoneSince: ProfileV1UndoneSince[], warnings: string[] = []) => ({
+      status, target: name, transactionHash: hash, undoHash, previewPath: previewPath(undoHash), destination: j.destination,
+      restoreDestination: j.destinationExisted ? "bytes" as const : "absent" as const, undoneSince, warnings });
     if (started.exists || terminal.exists) {
       if (!started.exists || !terminal.exists) throw new Error(`Profile v1 undo interrupted/incomplete; inspect retained evidence at ${tx}. Automatic resume is unsupported.`);
       const receipt = (await readSealedUndo(terminal.path)).payload;
@@ -725,34 +888,41 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
         || JSON.stringify(restoredTarget) !== JSON.stringify(signature(resources.target))
         || JSON.stringify(restoredDestination) !== JSON.stringify(signature(resources.destination))
         || JSON.stringify(assets.map(signature)) !== JSON.stringify(receipt.assets)
-        || JSON.stringify([...resources.sources, resources.target, resources.destination].map(signature)) !== JSON.stringify(receipt.files)
+        || !Array.isArray(receipt.files) || [resources.target, resources.destination].some(file =>
+          JSON.stringify(receipt.files.find((f: { path?: string }) => f.path === file.path)) !== JSON.stringify(signature(file)))
         || !registration || registration.recordHash !== receipt.registrationSha256
         || (args.apply && args.expectedUndoHash !== receipt.undoHash)) throw new Error("Restored Profile v1 undo receipt/resource/registration drift.");
-      return { ...result("unchanged", receipt.undoHash), receiptPath };
+      const undoneSince = await describeUndone(runtimeHome, name, undoneTransactions(reviewed.payload));
+      return { ...result("unchanged", receipt.undoHash, undoneSince), receiptPath };
     }
-    if (!await replayProfileV1Transaction(runtimeHome, name, hash, j.sources[0]!.path)) throw new Error("Missing exact completed Profile v1 apply.");
+    const { registrationBytes, undone, warnings } = await proveUndoBase(runtimeHome, name, hash, j.registrationPath, a, resources);
     const authority = await args.authorize(resources);
     if (!validDigest(authority.hash)) throw new Error("Invalid Profile v1 undo authority binding.");
     const payload = { version: 1, kind: "exact-completed-profile-v1-undo", target: name, transactionHash: hash,
-      assets: assets.map(signature), files: [...resources.sources, resources.target, resources.destination].map(signature),
+      assets: assets.map(signature), files: [resources.target, resources.destination].map(signature),
       restore: { targetSha256: j.targetBeforeSha256, targetMode: j.targetMode, destinationExists: j.destinationExisted,
-        destinationSha256: j.destinationBeforeSha256, destinationMode: j.destinationMode }, authorityHash: authority.hash };
+        destinationSha256: j.destinationBeforeSha256, destinationMode: j.destinationMode }, authorityHash: authority.hash,
+      registrationSha256: digest(registrationBytes), undoneSince: undone };
+    const undoneSince = await describeUndone(runtimeHome, name, undone);
     const undoHash = digest(JSON.stringify(payload)), path = previewPath(undoHash), previewBytes = sealedUndoBytes(payload);
     if (!args.apply) {
       await ensurePrivateDirectory(join(runtimeHome, "previews"));
       await ensurePrivateDirectory(dirname(path));
       await publishPreviewBytes(path, previewBytes, "Tampered persisted Profile v1 undo preview.");
-      return result("preview", undoHash);
+      return result("preview", undoHash, undoneSince, warnings);
     }
     if (args.expectedUndoHash !== undoHash || !(await snapshotRegular(path)).bytes.equals(previewBytes)) {
       throw new Error("Profile v1 undo preview hash/evidence drift; preview again.");
     }
     const check = async (destination: Snapshot, target = resources.target) => {
-      await assertBoundIdentities(j.identities);
-      await assertProfileV1ResourceSeparation(target, destination, resources.sources);
-      for (const file of [...assets, ...resources.sources, target, destination]) await assertUnchanged(file);
+      await assertBoundIdentities(identities);
+      if (resources.originalIntent.destinationLink) await assertDestinationLinkUnchanged(resources.originalIntent.destinationLink, j.destination);
+      await assertProfileV1ResourceSeparation(target, destination, []);
+      for (const file of [...assets, target, destination]) await assertUnchanged(file);
       if (!(await snapshotRegular(path)).bytes.equals(previewBytes)) throw new Error("Persisted undo preview drifted before write.");
-      if (!(await snapshotRegular(j.registrationPath)).bytes.equals(registrationAfter.bytes)) throw new Error("Undo registration drift before write.");
+      if (!(await snapshotRegular(j.registrationPath)).bytes.equals(registrationBytes)) {
+        throw new Error(`Profile v1 undo refused: registration record ${j.registrationPath} changed after the undo preview; preview again.`);
+      }
     };
     await check(resources.destination);
     await authority.validateDestination();
@@ -780,25 +950,31 @@ export async function undoCompletedProfileV1Transaction(args: UndoArguments): Pr
     const restoredTarget = await atomicReplace(j.target, resources.targetBefore.bytes, j.targetMode,
       () => check(restoredDestination));
     await writeIdentityEvidence(tx, "undo.target.restored", restoredTarget);
-    for (const file of [...assets, ...resources.sources, restoredTarget, restoredDestination]) await assertUnchanged(file);
-    await assertBoundIdentities(j.identities);
+    for (const file of [...assets, restoredTarget, restoredDestination]) await assertUnchanged(file);
+    await assertBoundIdentities(identities);
     const registration = await transitionTargetRegistration({ home: runtimeHome, name,
-      previousRecord: registrationBefore.bytes, expectedRecord: registrationAfter.bytes,
+      previousRecord: registrationBefore.bytes, expectedRecord: registrationBytes,
       source: resources.targetBefore.bytes, final: resources.targetBefore.bytes,
       operationId: `v1-undo:${hash}:${undoHash}`, expectedIdentity: restoredTarget });
-    for (const file of [...assets, ...resources.sources, restoredTarget, restoredDestination]) await assertUnchanged(file);
+    for (const file of [...assets, restoredTarget, restoredDestination]) await assertUnchanged(file);
     if ((await readTargetRegistration(runtimeHome, name))?.recordHash !== digest(registration)) throw new Error("Restored undo registration drifted before receipt.");
     const receipt = { version: 1, target: name, transactionHash: hash, undoHash, previewSha256: digest(previewBytes),
-      assets: assets.map(signature), files: [...resources.sources, restoredTarget, restoredDestination].map(signature),
-      registrationSha256: digest(registration) };
+      assets: assets.map(signature), files: [restoredTarget, restoredDestination].map(signature),
+      registrationSha256: digest(registration), undoneAt: new Date().toISOString() };
     await durableWrite(receiptPath, sealedUndoBytes(receipt), 0o600);
     await syncDir(tx);
-    return { ...result("undone", undoHash), receiptPath };
+    return { ...result("undone", undoHash, undoneSince, warnings), receiptPath };
   };
   return args.apply ? withTargetRegistrationLock(runtimeHome, execute) : execute();
 }
 
 async function publishPreviewBytes(path: string, bytes: Buffer, mismatchMessage: string): Promise<void> {
+  // A repeat of a reviewed preview must not need a new inode or free space.
+  const existing = await snapshotRegular(path, true);
+  if (existing.exists) {
+    if (!existing.bytes.equals(bytes)) throw new Error(mismatchMessage);
+    return;
+  }
   const temporary = join(dirname(path), `.preview-${randomUUID()}.tmp`);
   try {
     // Publish only complete, flushed bytes. A hard link is create-only: unlike

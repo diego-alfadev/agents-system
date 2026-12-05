@@ -8,15 +8,26 @@ Inspect `type -a gentlesmith`, `GS --version --json` and `GS --help`. Retain the
 
 Identity JSON reports `name`, `version`, `packageRoot`, `entrypoint`, `entrypointSha256`, and `sourceRevision`. The entrypoint hash does not attest the whole package or dependencies. Keep an unknown revision unknown. Two installations can report the same version but expose different operations.
 
-Check the operations needed by this request before creating a draft or preview. Root help is evidence, not a formal capability manifest. For an unadvertised operation, these no-argument probes reject before bootstrap in the supported engine:
+Check the operations needed by this request in `GS --help` before creating a draft or preview; it lists each v1 subcommand with its arguments. Root help is evidence, not a formal capability manifest. If a needed operation is missing, stop that route and explain the compatibility gap. Do not install, update, use `npx`, or silently run repository source.
 
-| Probe | Recognized rejection |
-| --- | --- |
-| `GS v1 preview` | `Usage: gentlesmith v1 preview ...` |
-| `GS v1 apply` | `Profile v1 apply requires explicit --apply and does not accept --force.` |
-| `GS v1 undo` | `Usage: gentlesmith v1 undo ...` |
+Run only commands Gentlesmith printed — `next.command`, `nextAction`/`nextActionJson`, `editThenPreview.commandJson`, `undoPreviewAction` — with their exact arguments and hashes. Never run bare `v1 preview`, `v1 apply` or `v1 undo` to discover usage: they only print a usage error, and v1 subcommands do not accept `--help`.
 
-Run an uncertain parser probe only with a disposable HOME/runtime and no live targets; keep the actual task's context unchanged. A nonzero exit alone is not capability evidence. If identity or the required rejection is unavailable, stop the unsupported route and explain the compatibility gap. Do not install, update, use `npx`, or silently run repository source.
+## Start with the case check
+
+Before any target write, run `GS guide --check --json` (add `--target <id>` for one target). It is read-only, needs no TTY and returns `{ schema: "gentlesmith.guide-check/v1", targets: [{ target, path, case, reason, next: { command, writes } }] }`. For each target the user cares about:
+
+1. Tell the user the `case`, the `reason` and, from `next.writes`, what the next command will change. Do this before running anything.
+2. After explicit consent, run `next.command` exactly as returned, in the same engine/runtime context. `adopt` and `v1 preview` also accept `--json`; append only that flag. Then continue with that command's own preview, consent and apply steps.
+3. Run `GS guide --check --json` again after each step; the case moves forward (for example unregistered → registered → `hand-written` → `managed-in-sync`).
+
+| `case` | Meaning | Route |
+| --- | --- | --- |
+| `empty` | Destination missing or blank. | Fresh path: `target add`, `forge`, or `v1 preview` of the bound manifest, as `next.command` says. |
+| `hand-written` | Your own text, optionally followed by well-formed gentle-ai regions. | `adopt` (never a plain prepend, which would duplicate the text). |
+| `gentle-ai-only` | Only gentle-ai regions. | Fresh path; the gentle-ai regions stay untouched. |
+| `legacy-gentlesmith` | Earlier Gentlesmith output no registered Profile v1 binding manages. | `next.command`: `target add --from-existing <id>`, the registration review, or `adopt`. Report `later` (unmanaged text outside regions) as a separate step; never delete or rewrite the region by hand. |
+| `managed-in-sync` / `managed-drifted` | A registered v1 binding manages the region. | In sync: nothing to do. Drifted: preview the bound manifest and show the change. |
+| `refused` | A precise blocker (unsupported gentle-ai version, hand-written text split around foreign regions, malformed markers, disabled or unsupported target). | Report `reason`; run `next.command` only when one is given (for example `target enable`). Never work around it. |
 
 ## Choose the right operation
 
@@ -29,10 +40,12 @@ Run an uncertain parser probe only with a disposable HOME/runtime and no live ta
 | `GS v1 render --profile <manifest.yaml> --target <agent>` | Render profile instructions; not the final destination merge preview. |
 | `GS v1 preview --profile <manifest.yaml> --target <installed-name> --json` | Save preview bookkeeping, without changing binding or destination. |
 | `GS adopt --target <installed-name> [--out <new-directory>] --json` | For a destination that already holds hand-written instructions: write a verbatim draft (preamble plus one artifact per H2) and save a v1 preview that wraps those exact bytes in place. It does not change binding or destination. |
+| `GS target add --from-existing [<template>]` | Install and register each built-in `managed-block`/`prepend` target whose destination already holds a Gentlesmith region. It does not change the destination. A destination that exists but cannot be read is reported with its path and errno and exits non-zero; an unknown template name exits non-zero. |
 | `GS target adopt <installed-name>` | Register an existing target definition for profile-scalar edits only. It does not read or change the destination file; that is `GS adopt`. |
+| `GS guide --check [--target <id>] --json` | Read-only case check for each target; returns the exact next command and what it writes. No TTY needed. |
 | `GS guide --profile <manifest.yaml> --target <installed-name>` | TTY-only review/apply/undo; saving the review is a separate opt-in. Not an agent subprocess interface. |
 
-`init` and target setup mutate runtime state and are separate from discovery. Do not silently bootstrap, adopt a target, or default to Codex. Distinguish an agent kind used for import/render from the installed target name used for deployment. Current supported deployment modes are `managed-block` and `prepend`; unsupported OpenCode/per-fragment modes remain inspection/proposal-only, not permission for native-file edits.
+`init` and target setup mutate runtime state and are separate from discovery. Do not silently bootstrap, adopt a target, or default to Codex. Distinguish an agent kind used for import/render from the installed target name used for deployment. Current supported deployment modes are `managed-block` and `prepend`; unsupported OpenCode `opencode.json`/per-fragment modes remain inspection/proposal-only, not permission for native-file edits. OpenCode's global `~/.config/opencode/AGENTS.md` is the `prepend` target `opencode-agents`.
 
 ### Create, reuse or derive
 
@@ -42,7 +55,18 @@ For a new profile, use the current agent to prepare a small owned instruction so
 
 ### Adopt an existing hand-written file
 
-Prefer `adopt` over a plain v1 preview when the installed target's destination already holds hand-written instructions; a plain prepend would duplicate them. Its JSON returns `draft`, `adoption` (selected and adopted byte digests), `changes`, `conflicts`, `previewHash`, `previewPath`, `nextAction` and `nextActionJson`. Continue with the same bound apply and undo flow as any v1 preview. A refusal (split hand-written text around foreign regions, an existing Gentlesmith region, an empty file, malformed markers, a literal gentle-ai marker in the text, or blocked ownership) writes nothing. Report it; do not edit the file to work around it.
+Prefer `adopt` over a plain v1 preview when the installed target's destination already holds hand-written instructions; a plain prepend would duplicate them. Its JSON returns `draft`, `adoption` (selected and adopted byte digests), `changes`, `conflicts`, `previewHash`, `previewPath`, `nextAction`, `nextActionJson` and `editThenPreview`. Re-running `adopt` over unchanged bytes is safe: it reuses the untouched draft (`draft.reused: true`) and previews again; an edited draft is refused and left as it is. Continue with the same bound apply and undo flow as any v1 preview. A refusal (split hand-written text around foreign regions, two Gentlesmith regions, an empty file, malformed markers, a literal gentle-ai marker in the text, or blocked ownership) writes nothing. Report it; do not edit the file to work around it.
+
+On earlier Gentlesmith output (`legacy-gentlesmith`), `adopt` reads only the interior of the single Gentlesmith region, splits the draft at its `<!-- fragment: … -->` lines, and previews a `replace-block` that leaves the file byte-identical (agents-system markers become current markers, nothing else). It writes an audit receipt; `adoption.unmanaged` and `laterSteps` list text outside regions that stays untouched for a later step. Tell the user both. The edit-then-preview route below is the same. A target already bound to a registered Profile v1 manifest (`status` reports `in-sync` or `drifted`) is managed, not earlier output: `adopt` refuses it and writes nothing; use `status` and the edit-then-preview route instead.
+
+`adopt` only wraps the current bytes. If the user only wants the file under management, show the wrap preview and, on consent, run its `nextActionJson`. If the user wants to add or change a rule:
+
+1. `GS guide --check --json` → `hand-written`; run `target add` first if `next.command` says so.
+2. Run `adopt --target <id> --json` (read-only preview). Show the user `editThenPreview.sections` (heading and path) and say the wrap comes first.
+3. On consent, run `nextActionJson`: it adds only marker lines. A draft edited before this step is refused by its preview.
+4. With consent, edit the relevant section file under `draft.directory`. It is Gentlesmith's own draft, not the agent config; never edit the destination file.
+5. Run `editThenPreview.commandJson`, show the literal diff (`payload.intent.finalContent` against the current destination), and on consent run that preview's `nextActionJson`.
+6. Tell the user the `undoPreviewAction` the apply returned.
 
 ### Investigate unwanted behavior
 
@@ -66,4 +90,4 @@ After successful JSON apply, read the returned `receiptPath` directly. Use `undo
 
 For a requested undo, use the apply result’s `undoPreviewAction`, or the documented `GS v1 undo <target> --transaction <original-preview-hash> --json` route. This saves inverse preview bookkeeping and requires intact transaction evidence. Review its reported restoration boundary; do not assume the forward record's `finalContent` exists in an undo response.
 
-Undo preview returns `undoHash`, `previewPath`, and `nextAction`. If it returns `nextActionJson`, use that exact action after separate consent and read its successful `receiptPath` directly. On older engines use the returned `nextAction`; do not guess the receipt location or repeat undo just to obtain machine output. Both actions are bound by `--expect-undo-sha`; do not derive that inverse hash yourself. No generic Git restore, reset, backup copying or manager update is a substitute for this transaction.
+Undo several applies in reverse order: newest first. Undo of an earlier transaction while a later one is still applied is refused with the later transaction's exact undo command; report it instead of working around it. Undo preview returns `undoHash`, `previewPath`, `nextAction` and `undoneSince` (later transactions already undone in between); show a non-empty `undoneSince` to the user before asking for consent. If it returns `nextActionJson`, use that exact action after separate consent and read its successful `receiptPath` directly. On older engines use the returned `nextAction`; do not guess the receipt location or repeat undo just to obtain machine output. Both actions are bound by `--expect-undo-sha`; do not derive that inverse hash yourself. No generic Git restore, reset, backup copying or manager update is a substitute for this transaction.

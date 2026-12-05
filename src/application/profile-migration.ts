@@ -945,7 +945,7 @@ async function applyMigrationTransaction(context: {
   await mkdir(transactionsRoot, { recursive: true });
   await assertNoSymlinkedAncestors(transactionsRoot);
   const transactionDir = join(transactionsRoot, transactionId);
-  await mkdir(transactionDir);
+  await mkdir(transactionDir, { mode: 0o700 });
   await syncDirectory(transactionsRoot);
   const backupPath = join(transactionDir, "before.md");
   const transactionPath = join(transactionDir, "transaction.json");
@@ -1654,9 +1654,11 @@ export async function rollbackProfileMigration(
       transaction.status === "rolling-back" &&
       sha256(current) === transaction.beforeSha256
     ) {
-      transaction.status = "rolled-back";
-      transaction.rolledBackAt ??= new Date().toISOString();
-      await atomicWriteJson(transactionPath, transaction);
+      if (input.apply) {
+        transaction.status = "rolled-back";
+        transaction.rolledBackAt ??= new Date().toISOString();
+        await atomicWriteJson(transactionPath, transaction);
+      }
       return {
         transactionId: input.transactionId,
         target: transaction.target,
@@ -1760,8 +1762,9 @@ async function atomicWriteJson(path: string, value: unknown): Promise<void> {
   }
 }
 
+// Backups and transaction records hold private instruction bytes, so they are owner-only.
 async function writeExclusive(path: string, content: string | Uint8Array): Promise<void> {
-  const handle = await open(path, "wx");
+  const handle = await open(path, "wx", 0o600);
   try {
     await handle.writeFile(content);
     await handle.sync();

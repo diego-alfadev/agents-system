@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { renderManagedMarkdown } from "../src/adapters/markdown-managed-block";
 import { createTargetDefinition } from "../src/application/target-registration";
-import { AdoptionRefusal, buildAdoptionDraft, planAdoptionSpan, writeAdoptionDraft } from "../src/application/adopt-existing";
+import { AdoptionRefusal, buildAdoptionDraft, planAdoptionSpan, removeAdoptionDraft, writeAdoptionDraft } from "../src/application/adopt-existing";
 import { containsGentleAiMarkerLiteral } from "../src/domain/managed-regions";
 import { loadProfileManifest, parseProfileManifest } from "../src/domain/profile";
 import { buildResourceGraph } from "../src/domain/resource-graph";
@@ -80,6 +80,14 @@ describe("adoption span planning", () => {
     expect(span.selectedSha256).toBe(sha256(prefix));
   });
 
+  test("moves a CRLF blank-line separator outside the adopted block", () => {
+    const prefix = "Hand rules.\r\n\r\n";
+    const span = planAdoptionSpan(Buffer.from(prefix + FOREIGN));
+    expect(span.deleteEnd).toBe(Buffer.byteLength(prefix));
+    expect(span.adopted.toString()).toBe("Hand rules.\r\n");
+    expect(span.selectedSha256).toBe(sha256(prefix));
+  });
+
   test.each([
     ["split unmanaged content", `Intro\n\n${FOREIGN}\nHand-written tail\n`, "split-unmanaged"],
     ["an existing Gentlesmith region", "<!-- gentle-ai-overlay:gentlesmith -->\nx\n<!-- /gentle-ai-overlay:gentlesmith -->\nmore\n", "gentlesmith-region-present"],
@@ -100,7 +108,7 @@ describe("adoption draft", () => {
       const adopted = Buffer.from(`${HAND_WRITTEN}\n`);
       const draft = buildAdoptionDraft({ adopted, profileName: "adopted-claude", targetName: "claude" });
       expect(draft.artifacts.map(({ heading }) => heading)).toEqual([undefined, "Tone", "Safety", "Commits"]);
-      const manifestPath = await writeAdoptionDraft(join(root, "draft"), draft);
+      const { manifestPath } = await writeAdoptionDraft(join(root, "draft"), draft);
       const raw = await readFile(manifestPath, "utf8");
       const manifest = parseProfileManifest(raw, manifestPath);
       expect(manifest.schemaVersion).toBe(1);
@@ -123,12 +131,27 @@ describe("adoption draft", () => {
     expect(draft.artifacts.map(({ heading }) => heading)).toEqual(["Only"]);
   });
 
-  test("refuses to overwrite an existing draft directory", async () => {
+  test("reuses an existing draft only when it holds exactly the bytes adopt would write", async () => {
     const root = await mkdtemp(join(tmpdir(), "adopt-draft-"));
     try {
-      const draft = buildAdoptionDraft({ adopted: Buffer.from("Text\n"), profileName: "p", targetName: "claude" });
-      await writeAdoptionDraft(join(root, "draft"), draft);
-      await expect(writeAdoptionDraft(join(root, "draft"), draft)).rejects.toThrow("already exists");
+      const dir = join(root, "draft");
+      const draft = buildAdoptionDraft({ adopted: Buffer.from("Text\n\n## Two\n\nBody\n"), profileName: "p", targetName: "claude" });
+      expect(await writeAdoptionDraft(dir, draft)).toEqual({ manifestPath: join(dir, "gentlesmith.profile.yaml"), reused: false });
+      expect(await writeAdoptionDraft(dir, draft)).toEqual({ manifestPath: join(dir, "gentlesmith.profile.yaml"), reused: true });
+
+      const otherTarget = buildAdoptionDraft({ adopted: Buffer.from("Text\n\n## Two\n\nBody\n"), profileName: "p", targetName: "codex" });
+      await expect(writeAdoptionDraft(dir, otherTarget)).rejects.toThrow("already exists");
+      const otherBytes = buildAdoptionDraft({ adopted: Buffer.from("Text\n\n## Two\n\nOther\n"), profileName: "p", targetName: "claude" });
+      await expect(writeAdoptionDraft(dir, otherBytes)).rejects.toThrow("already exists");
+
+      const section = join(dir, draft.files[1]!.ref);
+      const original = await readFile(section);
+      await writeFile(section, `${original}\nUser edit\n`);
+      await expect(writeAdoptionDraft(dir, draft)).rejects.toThrow("already exists");
+      expect(await readFile(section, "utf8")).toBe(`${original}\nUser edit\n`);
+      await writeFile(section, original);
+      await writeFile(join(dir, "sections", "99-extra.md"), "extra");
+      await expect(writeAdoptionDraft(dir, draft)).rejects.toThrow("already exists");
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -137,16 +160,34 @@ describe("adoption draft", () => {
     try {
       const draft = buildAdoptionDraft({ adopted: Buffer.from("Text\n\n## Two\n\nBody\n"), profileName: "p", targetName: "claude" });
       draft.files[1]!.ref = "sections/missing-subdir/02-two.md";
-      await expect(writeAdoptionDraft(join(root, "draft"), draft)).rejects.toThrow("ENOENT");
+      await expect(writeAdoptionDraft(join(root, "new", "parents", "draft"), draft)).rejects.toThrow("ENOENT");
       expect(await readdir(root)).toEqual([]);
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  test("removing a refused draft also removes the parents this run created", async () => {
+    const root = await mkdtemp(join(tmpdir(), "adopt-draft-"));
+    try {
+      await mkdir(join(root, "kept"));
+      const draft = buildAdoptionDraft({ adopted: Buffer.from("Safe\n"), profileName: "p", targetName: "claude" });
+      const outDir = join(root, "kept", "new", "draft");
+      const written = await writeAdoptionDraft(outDir, draft);
+      await removeAdoptionDraft(outDir, written.createdParent);
+      expect(await readdir(root)).toEqual(["kept"]);
+      expect(await readdir(join(root, "kept"))).toEqual([]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  test("bounds section filenames for very long headings", () => {
+    const draft = buildAdoptionDraft({ adopted: Buffer.from(`## ${"word ".repeat(60)}\n\nBody\n`), profileName: "p", targetName: "claude" });
+    for (const { ref } of draft.files) expect(Buffer.byteLength(ref.split("/").pop()!)).toBeLessThanOrEqual(100);
   });
 
   test("the verbatim renderer rejects gentle-ai marker literals instead of emitting them", async () => {
     const root = await mkdtemp(join(tmpdir(), "adopt-draft-"));
     try {
       const draft = buildAdoptionDraft({ adopted: Buffer.from("Safe\n"), profileName: "p", targetName: "claude" });
-      const manifestPath = await writeAdoptionDraft(join(root, "draft"), draft);
+      const { manifestPath } = await writeAdoptionDraft(join(root, "draft"), draft);
       const graph = await buildResourceGraph(await loadProfileManifest(manifestPath), { baseDir: dirname(manifestPath) });
       graph.nodes[0]!.rawBody = "Mention <!-- /gentle-ai:persona here\n";
       expect(() => renderManagedMarkdown({ graph, targetName: "claude" })).toThrow("gentle-ai marker literal");
@@ -196,7 +237,7 @@ async function cli(destinationBytes: string | null, options: { install?: boolean
     await writeFile(join(home, ".gentle-ai", "state.json"), JSON.stringify({ installed_binary_version: "9.9.9" }));
     await symlink(binary, join(pathDir, "gentle-ai"));
   }
-  const env = { ...process.env, HOME: home, GENTLESMITH_HOME: runtime, PATH: pathDir };
+  const env = { ...process.env, HOME: home, GENTLESMITH_HOME: runtime, PATH: pathDir, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
   const run = (args: string[]) => Bun.spawnSync({ cmd: [process.execPath, "run", join(repo, "bin", "distribute.ts"), ...args],
     cwd: root, env, stdout: "pipe", stderr: "pipe" });
   const command = (line: string) => run(line.replace(/^gentlesmith /, "").split(" ").map(arg => arg.replace(/^'|'$/g, "")));
@@ -251,7 +292,7 @@ describe("gentlesmith adopt", () => {
 
   test.each([
     ["split unmanaged content", `Intro\n\n${FOREIGN}\nHand-written tail\n`, "split around foreign managed regions"],
-    ["an existing Gentlesmith region", `${START}\nx\n${END}\n`, "already contains a Gentlesmith region"],
+    ["two Gentlesmith regions", `${START}\nx\n${END}\n${START}\ny\n${END}\n`, "more than one Gentlesmith region"],
     ["an empty file", "", "empty or whitespace-only"],
     ["malformed gentle-ai markers", "Intro\n<!-- gentle-ai:persona -->\nno close\n", "malformed managed-region markers"],
     ["a literal gentle-ai marker in prose", "Mention `<!-- gentle-ai:persona` in prose.\n", "literal gentle-ai marker"],
@@ -317,6 +358,72 @@ describe("gentlesmith adopt", () => {
     } finally { await rm(s.root, { recursive: true, force: true }); }
   });
 
+  test("prints how to change content: apply the wrap, edit a draft section file, then run the exact preview", async () => {
+    const original = `${HAND_WRITTEN}\n`;
+    const s = await cli(original);
+    try {
+      const adopted = ok(s.run(["adopt", "--target", "claude", "--json"]));
+      const quoted = (value: string) => `'${value}'`;
+      const command = `gentlesmith v1 preview --profile ${quoted(adopted.draft.manifest)} --target 'claude'`;
+      expect(adopted.editThenPreview).toEqual({
+        afterApplying: "nextAction",
+        sections: adopted.draft.artifacts.map((artifact: { ref: string; heading?: string }) => ({
+          ref: artifact.ref, ...(artifact.heading === undefined ? {} : { heading: artifact.heading }),
+          path: join(adopted.draft.directory, artifact.ref) })),
+        command,
+        commandJson: `${command} --json`,
+      });
+      expect(adopted.editThenPreview.sections.map((section: { path: string }) => existsSync(section.path))).toEqual([true, true, true, true]);
+
+      ok(s.command(adopted.nextActionJson));
+      const safety = adopted.editThenPreview.sections.find((section: { heading?: string }) => section.heading === "Safety").path;
+      await writeFile(safety, `${await readFile(safety, "utf8")}- Run tests before committing.\n`);
+      const preview = ok(s.command(adopted.editThenPreview.commandJson));
+      expect(preview.conflicts).toEqual([]);
+      expect(preview.changes.map((change: { action: string }) => change.action)).toEqual(["replace-block"]);
+      expect(ok(s.command(preview.nextActionJson)).status).toBe("applied");
+      expect(await readFile(s.destination, "utf8")).toContain("- Run tests before committing.\n");
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
+  test("undoing a section edit and then the wrap returns the file to its original hash", async () => {
+    const original = `${HAND_WRITTEN}\n`;
+    const s = await cli(original);
+    try {
+      const adopted = ok(s.run(["adopt", "--target", "claude", "--json"]));
+      const wrap = ok(s.command(adopted.nextActionJson));
+      const wrapped = await readFile(s.destination);
+      const safety = adopted.editThenPreview.sections.find((section: { heading?: string }) => section.heading === "Safety").path;
+      await writeFile(safety, `${await readFile(safety, "utf8")}- Run tests before committing.\n`);
+      const edit = ok(s.command(ok(s.command(adopted.editThenPreview.commandJson)).nextActionJson));
+      expect(edit.status).toBe("applied");
+
+      const undoEdit = ok(s.command(edit.undoPreviewAction));
+      expect(undoEdit.undoneSince).toEqual([]);
+      expect(ok(s.command(undoEdit.nextActionJson)).status).toBe("undone");
+      expect(await readFile(s.destination)).toEqual(wrapped);
+
+      const undoWrap = ok(s.command(wrap.undoPreviewAction));
+      expect(undoWrap.undoneSince.map((entry: { transaction: string }) => entry.transaction)).toEqual([edit.previewHash]);
+      expect(ok(s.command(undoWrap.nextActionJson)).status).toBe("undone");
+      expect(sha256(await readFile(s.destination))).toBe(sha256(original));
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
+  test("human output lists the draft sections and the exact preview command after the apply action", async () => {
+    const s = await cli(`${HAND_WRITTEN}\n`);
+    try {
+      const result = s.run(["adopt", "--target", "claude"]);
+      expect([result.exitCode, result.stderr.toString()]).toEqual([0, ""]);
+      const out = result.stdout.toString();
+      const dir = join(s.runtime, "drafts", `adopted-claude-${sha256(`${HAND_WRITTEN}\n`).slice(0, 12)}`);
+      expect(out).toContain(`  ${join(dir, "sections/01-preamble.md")} (text before the first H2)\n`);
+      expect(out).toContain(`  ${join(dir, "sections/03-safety.md")} (## Safety)\n`);
+      expect(out).toContain(`gentlesmith v1 preview --profile '${join(dir, "gentlesmith.profile.yaml")}' --target 'claude'\n`);
+      expect(out.indexOf("To change the content")).toBeGreaterThan(out.indexOf("gentlesmith v1 apply"));
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
   test("refuses a missing target with the exact registration command", async () => {
     const s = await cli(`${HAND_WRITTEN}\n`, { install: false });
     try {
@@ -338,6 +445,43 @@ describe("gentlesmith adopt", () => {
       expect(result.stderr.toString()).toContain("Target claude registration is stale or invalid");
       expect(await readFile(s.destination, "utf8")).toBe(original);
       expect(await s.draftEntries()).toEqual([]);
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
+  test("re-running adopt over unchanged bytes reuses its draft; an edited draft is still refused", async () => {
+    const original = `${HAND_WRITTEN}\n`;
+    const s = await cli(original);
+    try {
+      const first = ok(s.run(["adopt", "--target", "claude", "--json"]));
+      const second = ok(s.run(["adopt", "--target", "claude", "--json"]));
+      expect(second.draft.directory).toBe(first.draft.directory);
+      expect([first.draft.reused, second.draft.reused]).toEqual([false, true]);
+      expect(second.conflicts).toEqual([]);
+      expect(second.previewHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(await s.draftEntries()).toHaveLength(1);
+      expect(await readFile(s.destination, "utf8")).toBe(original);
+
+      const section = join(first.draft.directory, first.draft.artifacts[1].ref);
+      await writeFile(section, `${await readFile(section, "utf8")}User edit\n`);
+      const third = s.run(["adopt", "--target", "claude", "--json"]);
+      expect(third.exitCode).not.toBe(0);
+      expect(third.stderr.toString()).toContain("Draft directory already exists");
+      expect(await readFile(section, "utf8")).toEndWith("User edit\n");
+    } finally { await rm(s.root, { recursive: true, force: true }); }
+  });
+
+  test("keeps a reused draft when the preview blocks", async () => {
+    const original = `${HAND_WRITTEN}\n`;
+    const s = await cli(original, { unsupportedGentleAi: true });
+    try {
+      const span = planAdoptionSpan(Buffer.from(original));
+      const dir = join(s.runtime, "drafts", `adopted-claude-${span.adoptedSha256.slice(0, 12)}`);
+      await writeAdoptionDraft(dir, buildAdoptionDraft({ adopted: span.adopted, profileName: "adopted-claude", targetName: "claude" }));
+      const result = s.run(["adopt", "--target", "claude", "--json"]);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr.toString()).toContain("ownership");
+      expect(result.stderr.toString()).toContain("existing draft was kept");
+      expect(existsSync(join(dir, "gentlesmith.profile.yaml"))).toBe(true);
     } finally { await rm(s.root, { recursive: true, force: true }); }
   });
 

@@ -20,6 +20,7 @@
     "targets/codex.yaml",
     "targets/cursor.yaml",
     "targets/opencode.yaml",
+    "targets/opencode-agents.yaml",
     "README.md",
     "PROFILE_V1.md",
     "SETUP.md",

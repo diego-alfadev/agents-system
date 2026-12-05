@@ -61,6 +61,8 @@ export interface ProfileSkillRef {
 export interface ProfileAdoption {
   render: "verbatim";
   sourceSha256: string;
+  /** Set when the bytes were the interior of an earlier Gentlesmith region rather than hand-written text. */
+  origin?: "gentlesmith-region";
 }
 
 export interface ProfileManifestV1 {
@@ -114,7 +116,10 @@ function normalizeAdoption(value: unknown, source: string): ProfileAdoption {
   if (typeof raw.sourceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(raw.sourceSha256)) {
     throw new Error(`${source}.adoption.sourceSha256 must be a lowercase sha256 hex digest.`);
   }
-  return { render: "verbatim", sourceSha256: raw.sourceSha256 };
+  if (raw.origin !== undefined && raw.origin !== "gentlesmith-region") {
+    throw new Error(`${source}.adoption.origin must be gentlesmith-region when present.`);
+  }
+  return { render: "verbatim", sourceSha256: raw.sourceSha256, ...(raw.origin === undefined ? {} : { origin: raw.origin }) };
 }
 
 function normalizeSkills(value: unknown, source: string): ProfileSkillRef[] {
