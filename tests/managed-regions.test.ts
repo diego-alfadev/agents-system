@@ -230,4 +230,11 @@ describe("byte-safe managed region primitives", () => {
     expect(Buffer.from(stripManagedBlock(content), "utf8")).toEqual(expected);
     expect(stripManagedBlock("  human only\r\n")).toBe("  human only\r\n");
   });
+
+  test("detects an intact Gentlesmith block beside an unrelated malformed foreign marker", async () => {
+    const content = `${await readFixture("canonical.md")}\nQuoted marker: <!-- gentle-ai:persona -->\n`;
+
+    expect(hasManagedBlock(content)).toBe(true);
+    expect(() => stripManagedBlock(content)).toThrow("Cannot splice malformed managed regions.");
+  });
 });

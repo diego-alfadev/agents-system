@@ -1,4 +1,8 @@
-export type CompatibilityStatus = "compatible" | "incompatible" | "ambiguous";
+// Only releases whose instruction-file ownership was checked against upstream source. 4.0.0, 4.4.x and
+// 4.5.x move owned content between files per agent and need per-carrier modelling before they can be listed.
+export const SUPPORTED_GENTLE_AI_VERSIONS: readonly string[] = Object.freeze(["2.1.6", "4.1.0", "4.1.1", "4.2.0", "4.3.0", "4.3.1"]);
+
+export type CompatibilityStatus ="compatible" | "incompatible" | "ambiguous";
 export type GentleAiProvenanceStatus = "verified" | "missing" | "dirty" | "unverified" | "conflicting";
 
 export interface GentleAiProvenance {

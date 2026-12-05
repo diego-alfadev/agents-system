@@ -50,6 +50,11 @@ describe("typed write footprint", () => {
     expect(proveWriteFootprint(own(source, splice(), [batch("verified", [claim])])).status).toBe("block");
   });
 
+  test("blocks when a verified evidence batch carries a blocking diagnostic", () => {
+    const blocking = { ...batch("verified"), diagnostics: [{ code: "unsafe-source", severity: "block" as const, providerId: "external" }] };
+    expect(proveWriteFootprint(own(source, splice(), [blocking]))).toEqual({ status: "block", reason: "ownership-evidence-invalid" });
+  });
+
   test("does not trust an external provider's self-owner label or an unresolved subtree footprint", () => {
     const spoofed = { claimId: "spoofed", ownerId: "gentlesmith",
       resourceId: identity.inodeKey, ancestorResourceIds: [], mode: "whole-file" as const };

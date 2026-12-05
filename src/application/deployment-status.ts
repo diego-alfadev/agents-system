@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
 import { parse as parseYAML } from "yaml";
 import { BLOCK_END, BLOCK_START, resolveUserPath, type RuntimePaths, type TargetSpec } from "../../bin/runtime";
 import { renderManagedMarkdown } from "../adapters/markdown-managed-block";
+import { wrapAdoptedBlock } from "./adopt-existing";
 import { assertMarkerFreePayload, inspectManagedRegionBytes } from "../domain/managed-regions";
 import { parseProfileManifest } from "../domain/profile";
 import { buildResourceGraph } from "../domain/resource-graph";
@@ -86,9 +87,10 @@ export async function observeDeploymentStatus(paths: RuntimePaths, read: ReadSou
         decode(source.bytes); // Desired text must not be silently replacement-decoded.
       }
       const graph = await buildResourceGraph(profile, { baseDir });
-      const body = renderManagedMarkdown({ graph, targetName: renderTarget }).content.trim();
+      const rendered = renderManagedMarkdown({ graph, targetName: renderTarget }).content;
+      const body = profile.adoption ? rendered : rendered.trim();
       assertMarkerFreePayload(body, `Target ${name}`);
-      const desired = Buffer.from(`${BLOCK_START}\n\n${body}\n\n${BLOCK_END}`);
+      const desired = Buffer.from(profile.adoption ? wrapAdoptedBlock(body) : `${BLOCK_START}\n\n${body}\n\n${BLOCK_END}`);
       const destination = await capture(status.destination, true);
       let state: SyncState = "missing";
       if (destination.exists) {

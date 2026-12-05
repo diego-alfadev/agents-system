@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 
 export interface ImportSourceSnapshot {
   path: string;
@@ -12,18 +12,19 @@ export interface ImportSourceSnapshot {
 export async function readStableImportSource(
   path: string,
 ): Promise<{ content: string; snapshot: ImportSourceSnapshot }> {
-  const before = await lstat(path);
-  if (before.isSymbolicLink()) throw new Error(`Refusing symlinked import source: ${path}`);
-  const content = await readFile(path, "utf8");
-  const after = await lstat(path);
+  // A dotfiles symlink is read at the file it resolves to; a retargeted link changes the identity.
+  const physical = await realpath(path);
+  const before = await lstat(physical);
+  const bytes = await readFile(physical);
+  const after = await lstat(physical);
   const changed = before.dev !== after.dev || before.ino !== after.ino
     || before.size !== after.size || before.mtimeMs !== after.mtimeMs;
   if (changed) throw new Error(`Import source changed while reading: ${path}`);
   return {
-    content,
+    content: bytes.toString("utf8"),
     snapshot: {
       path,
-      sha256: createHash("sha256").update(content).digest("hex"),
+      sha256: createHash("sha256").update(bytes).digest("hex"),
       identityKey: `inode:${after.dev}:${after.ino}`,
       size: after.size,
       mtimeMs: after.mtimeMs,

@@ -1,15 +1,13 @@
 import type { RenderedTargetOutput } from "./target-adapter";
 import type { ResourceGraph, ResourceGraphNode } from "../domain/resource-graph";
+import { containsGentleAiMarkerLiteral } from "../domain/managed-regions";
 
 export function renderManagedMarkdown(input: {
   graph: ResourceGraph;
   targetName: string;
 }): RenderedTargetOutput {
-  const lines: string[] = [`# Gentlesmith Profile: ${input.graph.profile.name}`, ""];
-
-  if (input.graph.profile.description) {
-    lines.push(input.graph.profile.description, "");
-  }
+  if (input.graph.profile.adoption) return renderVerbatimMarkdown(input.graph);
+  const lines: string[] = [];
 
   for (const node of input.graph.nodes) {
     if (node.exposure === "none") continue;
@@ -26,34 +24,37 @@ export function renderManagedMarkdown(input: {
   };
 }
 
+/** Adopted profiles reproduce the hand-written bytes exactly: no added headings,
+ * no trimming, no separators between artifacts. */
+function renderVerbatimMarkdown(graph: ResourceGraph): RenderedTargetOutput {
+  let content = "";
+  for (const node of graph.nodes) {
+    if (node.exposure !== "embed") {
+      throw new Error(`Verbatim render supports only embedded artifacts; ${node.ref} is ${node.exposure}.`);
+    }
+    content += node.rawBody;
+  }
+  // Emitting one from our region would let another manager rewrite our content.
+  if (containsGentleAiMarkerLiteral(content)) {
+    throw new Error("Verbatim render contains a gentle-ai marker literal; refusing to emit it.");
+  }
+  return { content, warnings: graph.warnings };
+}
+
 function renderEmbed(node: ResourceGraphNode): string[] {
-  const lines = [`## ${labelFor(node)}: ${titleFor(node)}`, "", node.artifact.description, ""];
-  const requires = renderRequires(node);
-  if (requires.length > 0) lines.push(...requires, "");
-  lines.push(node.body);
-  return lines;
+  return [`## ${labelFor(node)}: ${titleFor(node)}`, "", node.body];
 }
 
 function renderMention(node: ResourceGraphNode): string[] {
   const label = labelFor(node);
   if (node.artifact.type === "skill-ref") {
     return [
-      `## ${label}: ${node.artifact.name}`,
+      `## ${label}: ${titleFor(node)}`,
       "",
       `Use/load external skill \`${node.artifact.name}\`: ${node.artifact.description}`,
     ];
   }
   return [`## ${label}: ${titleFor(node)}`, "", `Reference \`${node.artifact.name}\`: ${node.artifact.description}`];
-}
-
-function renderRequires(node: ResourceGraphNode): string[] {
-  const requires = node.artifact.requires;
-  if (!requires) return [];
-  const lines: string[] = [];
-  if (requires.skills?.length) lines.push(`Requires skills: ${requires.skills.join(", ")}`);
-  if (requires.capabilities?.length) lines.push(`Requires capabilities: ${requires.capabilities.join(", ")}`);
-  if (requires.artifacts?.length) lines.push(`Requires artifacts: ${requires.artifacts.join(", ")}`);
-  return lines;
 }
 
 function labelFor(node: ResourceGraphNode): string {
@@ -73,8 +74,17 @@ function titleFor(node: ResourceGraphNode): string {
   if (typeof override.title === "string" && override.title.trim().length > 0) {
     return override.title;
   }
-  const heading = /^#{1,3}\s+(.+)$/m.exec(node.body);
-  return heading?.[1]?.trim() || node.artifact.name;
+  return humanizeArtifactName(node.artifact.name);
+}
+
+function humanizeArtifactName(name: string): string {
+  return name
+    .replace(/[-_]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ")
+    .split(" ")
+    .map((token) => `${token.charAt(0).toUpperCase()}${token.slice(1)}`)
+    .join(" ");
 }
 
 function adapterOverrideFor(node: ResourceGraphNode): Record<string, unknown> {

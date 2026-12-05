@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,10 +12,12 @@ import { buildResourceGraph } from "../src/domain/resource-graph";
 import { buildCapabilityMatrix } from "../src/domain/capability-matrix";
 import { checkPublicExportPortability } from "../src/domain/validation";
 import { isGeneratedAgentOutput } from "../src/domain/generated-output";
+import { inspectManagedRegions, projectImportableMarkdown } from "../src/domain/managed-regions";
 import { renderManagedMarkdown } from "../src/adapters/markdown-managed-block";
 import { catalogAgentsMarkdown } from "../src/importers/agents-cataloger";
 import { readTextFixture } from "../src/testing/golden";
 import { runProfileV1Command } from "../bin/profile-v1";
+import { compareProfileManifests } from "../src/application/profile-comparison";
 import { runForge } from "../bin/forge";
 import { runImport } from "../bin/import";
 import { modularizeAgentsProfile } from "../src/application/modularize-agents";
@@ -25,13 +28,50 @@ import { renderScanResult } from "../bin/scan";
 import { renderCleanupPlan, runCoach } from "../bin/coach";
 
 const fixtures = join(import.meta.dir, "fixtures", "profile-v1");
+// docs/benchmarks/ holds the owner's private Jarvis bundles and snapshots; it is never committed,
+// so tests that read it run only on a machine that has a local copy.
+const hasPrivateBenchmarks = ["jarvis-reference-bundle", "jarvis-recovered-bundle-2026-07-07"]
+  .every((bundle) => existsSync(join(import.meta.dir, "..", "docs", "benchmarks", bundle)));
 
 describe("profile v1 manifest and artifacts", () => {
   test("detects generated agent outputs through shared markers", () => {
     expect(isGeneratedAgentOutput("<!-- gentle-ai-overlay:gentlesmith -->")).toBe(true);
+    expect(isGeneratedAgentOutput("<!-- agents-system:start -->\nLegacy.\n<!-- agents-system:end -->")).toBe(true);
     expect(isGeneratedAgentOutput("<!-- fragment: rules/safety.md (repo) -->")).toBe(true);
     expect(isGeneratedAgentOutput("agent.gentlesmith-jarvis")).toBe(true);
     expect(isGeneratedAgentOutput("## Rules\n\nHuman-authored source instructions.")).toBe(false);
+  });
+
+  test("prose that mentions a generated-output marker is not generated output", async () => {
+    expect(isGeneratedAgentOutput("gentlesmith may create/update only `agent.gentlesmith-*`.")).toBe(false);
+    expect(isGeneratedAgentOutput("Generated files start with `<!-- fragment: <ref> -->` lines.")).toBe(false);
+    expect(isGeneratedAgentOutput("Never edit inside gentle-ai-overlay:gentlesmith regions by hand.")).toBe(false);
+    expect(isGeneratedAgentOutput(await readFile(join(fixtures, "agents-md", "AGENTS.md"), "utf8"))).toBe(false);
+    expect(isGeneratedAgentOutput("# Title\n\n  <!-- fragment: rules/safety.md (repo) -->\nBody.")).toBe(true);
+  });
+
+  test("real markers count as generated output when inline or reformatted", () => {
+    expect(isGeneratedAgentOutput("# Title\nIntro <!-- fragment: rules/safety.md (repo) --> body.")).toBe(true);
+    expect(isGeneratedAgentOutput("<!--fragment:rules/safety.md-->")).toBe(true);
+    expect(isGeneratedAgentOutput("<!--gentle-ai-overlay:gentlesmith-->\nBody\n<!--/gentle-ai-overlay:gentlesmith-->")).toBe(true);
+    expect(isGeneratedAgentOutput("Body <!--   /  gentle-ai-overlay:gentlesmith \t -->")).toBe(true);
+    expect(isGeneratedAgentOutput("Text\t<!--\tgentle-ai-overlay:gentlesmith\t--> trailing")).toBe(true);
+  });
+
+  test("markers quoted as code are documentation, not generated output", () => {
+    expect(isGeneratedAgentOutput("Wrap output in `<!-- gentle-ai-overlay:gentlesmith -->` markers.")).toBe(false);
+    expect(isGeneratedAgentOutput("Example:\n\n```md\n<!-- fragment: rules/safety.md (repo) -->\n```\n")).toBe(false);
+    expect(isGeneratedAgentOutput("~~~\n<!-- gentle-ai-overlay:gentlesmith -->\n~~~")).toBe(false);
+    expect(isGeneratedAgentOutput("```\nunclosed fence\n<!-- fragment: rules/safety.md (repo) -->\n")).toBe(true);
+    expect(isGeneratedAgentOutput("Use ``<!-- gentle-ai-overlay:gentlesmith --> ` marker`` in docs.")).toBe(false);
+    expect(isGeneratedAgentOutput("Quote `\nthe <!-- fragment: rules/safety.md (repo) --> line` across lines.")).toBe(false);
+    expect(isGeneratedAgentOutput("A stray ` tick.\n\n<!-- fragment: rules/safety.md (repo) -->\n")).toBe(true);
+    expect(isGeneratedAgentOutput("An escaped \\` tick.\n<!-- fragment: rules/safety.md (repo) -->\nThen one ` tick.")).toBe(true);
+    expect(isGeneratedAgentOutput("An escaped \\\\`backslash <!-- fragment: rules/safety.md (repo) --> quote` here.")).toBe(false);
+  });
+
+  test("a backtick-quoted payload inside a real marker comment is still a marker", () => {
+    expect(isGeneratedAgentOutput("<!-- fragment: `safety.md` -->\nBody.")).toBe(true);
   });
 
   test("loads a neutral manifest without rendering target output", async () => {
@@ -332,8 +372,67 @@ describe("resource graph and rendering", () => {
     const expected = await readTextFixture(join(fixtures, "basic", "expected", "codex.md"));
 
     expect(rendered.content).toBe(expected);
+    expect(rendered.content).toContain("## Rule: Operating Safety\n\n# Safety");
+    expect(rendered.content).toContain("## Workflow: Coolify Deploy\n\n# Coolify Deploy Workflow");
+    expect(rendered.content).toContain("## Skill Reference: Coolify Manager");
+    expect(rendered.content).toContain(
+      "Use/load external skill `coolify-manager`: External skill for Coolify troubleshooting and deployments.",
+    );
+    expect(rendered.content).not.toContain("# Gentlesmith Profile");
+    expect(rendered.content).not.toContain("Portable Jarvis profile for coding agents.");
+    expect(rendered.content).not.toContain("Safety and reversible-action rules.");
+    expect(rendered.content).not.toContain("Deploy and verify Coolify apps safely.");
+    expect(rendered.content).not.toContain("Requires skills:");
+    expect(rendered.content).not.toContain("Requires capabilities:");
     expect(rendered.content).not.toContain("Context7 capability");
+    expect(rendered.content.indexOf("## Rule: Operating Safety"))
+      .toBeLessThan(rendered.content.indexOf("## Workflow: Coolify Deploy"));
+    expect(rendered.content.indexOf("## Workflow: Coolify Deploy"))
+      .toBeLessThan(rendered.content.indexOf("## Skill Reference: Coolify Manager"));
+    expect(rendered.content.endsWith("\n")).toBe(true);
+    expect(rendered.content.endsWith("\n\n")).toBe(false);
     expect(rendered.warnings).toEqual([]);
+  });
+
+  test("keeps titles stable and projects metadata out of managed Markdown", async () => {
+    const profile = await loadProfileManifest(join(fixtures, "basic", "gentlesmith.profile.yaml"));
+    const graph = await buildResourceGraph(profile, { baseDir: join(fixtures, "basic") });
+    const workflow = graph.nodes.find((node) => node.id === "coolify-deploy");
+    expect(workflow).toBeDefined();
+
+    const rendered = renderManagedMarkdown({
+      targetName: "codex",
+      graph: {
+        ...graph,
+        profile: {
+          ...graph.profile,
+          name: "owner-private-profile",
+          description: "AUDIT_RECOVERY_PROFILE_METADATA",
+        },
+        warnings: ["AUDIT_RECOVERY_WARNING"],
+        nodes: [{
+          ...workflow!,
+          id: "mixed_case-ID",
+          artifact: {
+            ...workflow!.artifact,
+            name: "mixed_case-ID",
+            description: "AUDIT_RECOVERY_ARTIFACT_METADATA",
+            requires: {
+              skills: ["PRIVATE_SKILL_REQUIREMENT"],
+              capabilities: ["PRIVATE_CAPABILITY_REQUIREMENT"],
+              artifacts: ["PRIVATE_ARTIFACT_REQUIREMENT"],
+            },
+          },
+          body: "# Unstable Body Heading\n\nOperational body.",
+        }],
+      },
+    });
+
+    expect(rendered.content).toBe("## Workflow: Mixed Case ID\n\n# Unstable Body Heading\n\nOperational body.\n");
+    expect(rendered.content).not.toContain("owner-private-profile");
+    expect(rendered.content).not.toContain("AUDIT_RECOVERY");
+    expect(rendered.content).not.toContain("PRIVATE_");
+    expect(rendered.warnings).toEqual(["AUDIT_RECOVERY_WARNING"]);
   });
 
   test("rejects Windows absolute artifact refs as non-portable", async () => {
@@ -458,7 +557,7 @@ describe("resource graph and rendering", () => {
   });
 
 
-  test("warns when capabilities are not mapped for declared targets", async () => {
+  test("keeps target-scoped capabilities as matrix data instead of graph warnings", async () => {
     const profile = await loadProfileManifest(join(fixtures, "basic", "gentlesmith.profile.yaml"));
     const graph = await buildResourceGraph({
       ...profile,
@@ -468,7 +567,23 @@ describe("resource graph and rendering", () => {
       },
     }, { baseDir: join(fixtures, "basic") });
 
-    expect(graph.warnings).toContain("Capability context7 is not declared for target opencode");
+    expect(graph.warnings).not.toContain("Capability context7 is not declared for target opencode");
+
+    const matrix = buildCapabilityMatrix({
+      ...profile,
+      targets: {
+        codex: { adapter: "markdown-managed-block" },
+        opencode: { adapter: "markdown-managed-block" },
+      },
+    });
+
+    expect(matrix).toContainEqual({
+      target: "opencode",
+      capability: "context7",
+      type: "mcp",
+      level: "not-declared",
+      reason: "Capability does not declare this target in profile.targets applicability.",
+    });
   });
 
 
@@ -518,6 +633,368 @@ describe("resource graph and rendering", () => {
       type: "tool",
       level: "unsupported",
     }));
+  });
+
+  const jarvisBenchmarkBundles = [
+    {
+      label: "reference",
+      directory: "jarvis-reference-bundle",
+      profileName: "jarvis-reference",
+    },
+    {
+      label: "recovered",
+      directory: "jarvis-recovered-bundle-2026-07-07",
+      profileName: "jarvis-recovered",
+    },
+  ] as const;
+
+  for (const benchmark of jarvisBenchmarkBundles) {
+    test.skipIf(!hasPrivateBenchmarks)(`renders the ${benchmark.label} Jarvis bundle as a portable operational prompt`, async () => {
+      const bundleDir = join(import.meta.dir, "..", "docs", "benchmarks", benchmark.directory);
+      const profilePath = join(bundleDir, "gentlesmith.profile.yaml");
+      const profile = await loadProfileManifest(profilePath);
+      const graph = await buildResourceGraph(profile, { baseDir: bundleDir });
+      const rendered = renderManagedMarkdown({ graph, targetName: "codex" });
+      const derivation = graph.nodes.find((node) => node.id === "profile-derivation-routine");
+
+      expect(profile.name).toBe(benchmark.profileName);
+      expect(profile.description).toBe("Portable operating-partner benchmark profile.");
+      expect(derivation?.exposure).toBe("none");
+      expect(graph.edges).toContainEqual({
+        from: "profile-derivation-routine",
+        to: "jarvis-core",
+        reason: "requires",
+        targetType: "artifact",
+      });
+      expect(graph.edges).toContainEqual({
+        from: "profile-derivation-routine",
+        to: "collaboration-rules",
+        reason: "requires",
+        targetType: "artifact",
+      });
+      expect(graph.edges).toContainEqual({
+        from: "profile-derivation-routine",
+        to: "harness-safety",
+        reason: "requires",
+        targetType: "artifact",
+      });
+      expect(graph.warnings).toEqual([]);
+
+      expect(rendered.content).toContain("## Context: Jarvis Core");
+      expect(rendered.content).toContain("## Context: Learning Partner");
+      expect(rendered.content).toContain("## Rule: Collaboration Rules");
+      expect(rendered.content).toContain("## Rule: Harness Safety");
+      expect(rendered.content).toContain("## Workflow: Focus And Scope Routine");
+      expect(rendered.content).toContain("Progressively disclose detail");
+      expect(rendered.content).toContain("Batch independent high-value questions");
+      expect(rendered.content).toContain("option menu");
+      expect(rendered.content).toContain("branching or dependent questions");
+      expect(rendered.content).toContain("risky action");
+      expect(rendered.content).toContain("wait before continuing that branch");
+
+      for (const prohibited of [
+        "Owner",
+        "Recovered source evidence",
+        "~/.gentlesmith",
+        "fragments/",
+        "May 28",
+        "2026-",
+        "Requires skills:",
+        "Requires capabilities:",
+        "Requires artifacts:",
+        "profile-derivation-routine",
+        "deriving specialist profiles",
+        "jarvis-finance",
+      ]) {
+        expect(rendered.content).not.toContain(prohibited);
+      }
+
+      const report = await compareProfileManifests({
+        referencePath: join(
+          import.meta.dir,
+          "..",
+          "docs",
+          "benchmarks",
+          "jarvis-reference-bundle",
+          "gentlesmith.profile.yaml",
+        ),
+        candidatePath: profilePath,
+      });
+      expect(report.status).toBe(benchmark.label === "reference" ? "aligned" : "candidate-has-gaps");
+      expect(report.summary).toEqual({
+        referenceResources: 18,
+        candidateResources: 18,
+        matched: 18,
+        missing: 0,
+        extra: 0,
+        changed: benchmark.label === "reference" ? 0 : 5,
+      });
+    });
+
+    test.skipIf(!hasPrivateBenchmarks)(`preserves graph validation semantics for the ${benchmark.label} Jarvis bundle`, async () => {
+      const bundleDir = join(import.meta.dir, "..", "docs", "benchmarks", benchmark.directory);
+      const profile = await loadProfileManifest(join(bundleDir, "gentlesmith.profile.yaml"));
+
+      await expect(buildResourceGraph({
+        ...profile,
+        artifacts: profile.artifacts.filter((artifact) => artifact.ref !== "artifacts/context/jarvis-core.md"),
+      }, { baseDir: bundleDir })).rejects.toThrow(
+        "Artifact dependency not found: jarvis-core required by learning-partner",
+      );
+
+      const validationDir = await mkdtemp(join(tmpdir(), `gentlesmith-${benchmark.label}-validation-`));
+      try {
+        await cp(bundleDir, validationDir, { recursive: true });
+        const corePath = join(validationDir, "artifacts", "context", "jarvis-core.md");
+        const core = await readFile(corePath, "utf8");
+        await Bun.write(corePath, core.replace(
+          "privacy: private\n---",
+          [
+            "privacy: private",
+            "requires:",
+            "  skills: [undeclared-benchmark-skill]",
+            "  capabilities: [undeclared-benchmark-capability]",
+            "---",
+          ].join("\n"),
+        ));
+
+        const warningGraph = await buildResourceGraph(profile, { baseDir: validationDir });
+        expect(warningGraph.warnings).toContain(
+          "Skill dependency not declared: undeclared-benchmark-skill required by jarvis-core",
+        );
+        expect(warningGraph.warnings).toContain(
+          "Capability dependency not declared: undeclared-benchmark-capability required by jarvis-core",
+        );
+      } finally {
+        await rm(validationDir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  test.skipIf(!hasPrivateBenchmarks)("matches the recovered Codex AGENTS review snapshot exactly", async () => {
+    const benchmarksDir = join(import.meta.dir, "..", "docs", "benchmarks");
+    const rendered = await runProfileV1Command([
+      "render",
+      "--profile", join(
+        benchmarksDir,
+        "jarvis-recovered-bundle-2026-07-07",
+        "gentlesmith.profile.yaml",
+      ),
+      "--target", "codex",
+    ]);
+    const snapshot = await readFile(
+      join(benchmarksDir, "jarvis-recovered-codex-agents-2026-07-11.md"),
+      "utf8",
+    );
+
+    expect(rendered).toBe(snapshot);
+  });
+
+  test.skipIf(!hasPrivateBenchmarks)("matches the canonical Jarvis reference Codex snapshot exactly", async () => {
+    const benchmarksDir = join(import.meta.dir, "..", "docs", "benchmarks");
+    const rendered = await runProfileV1Command([
+      "render",
+      "--profile", join(benchmarksDir, "jarvis-reference-bundle", "gentlesmith.profile.yaml"),
+      "--target", "codex",
+    ]);
+    const snapshot = await readFile(
+      join(benchmarksDir, "jarvis-reference-codex-agents-2026-07-18.md"),
+      "utf8",
+    );
+
+    expect(rendered).toBe(snapshot);
+    expect(rendered).toContain("knowledge and current abstraction level");
+    expect(rendered).toContain("functional or coordination level");
+    expect(rendered).toContain("Track where the explanation stopped");
+    expect(rendered).toContain("attention or context is visibly slipping");
+  });
+
+  test.skipIf(!hasPrivateBenchmarks)("keeps the Jarvis reference benchmark bundle loadable", async () => {
+    const bundleDir = join(import.meta.dir, "..", "docs", "benchmarks", "jarvis-reference-bundle");
+    const profile = await loadProfileManifest(join(bundleDir, "gentlesmith.profile.yaml"));
+    const graph = await buildResourceGraph(profile, { baseDir: bundleDir });
+
+    expect(graph.profile.name).toBe("jarvis-reference");
+    expect(graph.nodes.map((node) => node.id)).toContain("profile-derivation-routine");
+    expect(graph.capabilities.map((capability) => capability.id)).toContain("gentle-ai-plumbing");
+    expect(graph.skills).toEqual([]);
+    expect(graph.warnings).toEqual([]);
+  });
+
+  test.skipIf(!hasPrivateBenchmarks)("compares candidate profiles against a reference bundle", async () => {
+    const bundleDir = join(import.meta.dir, "..", "docs", "benchmarks", "jarvis-reference-bundle");
+    const referencePath = join(bundleDir, "gentlesmith.profile.yaml");
+    const profile = await loadProfileManifest(referencePath);
+    const candidateDir = await mkdtemp(join(tmpdir(), "gentlesmith-compare-"));
+
+    try {
+      await modularizeAgentsProfile({
+        sourcePath: join(fixtures, "agents-md", "AGENTS.md"),
+        outDir: candidateDir,
+        profileName: "candidate",
+        targetName: "codex",
+      });
+      const report = await compareProfileManifests({
+        referencePath,
+        candidatePath: join(candidateDir, "gentlesmith.profile.yaml"),
+      });
+
+      expect(profile.name).toBe("jarvis-reference");
+      expect(report.status).toBe("candidate-has-gaps");
+      expect(report.missing).toContainEqual(expect.objectContaining({
+        kind: "artifact",
+        id: "jarvis-core",
+      }));
+      expect(report.extra).toContainEqual(expect.objectContaining({
+        kind: "artifact",
+        id: "product-direction",
+      }));
+    } finally {
+      await rm(candidateDir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(!hasPrivateBenchmarks)("exposes profile comparison through the Profile v1 CLI", async () => {
+    const referencePath = join(import.meta.dir, "..", "docs", "benchmarks", "jarvis-reference-bundle", "gentlesmith.profile.yaml");
+
+    const output = await runProfileV1Command([
+      "compare",
+      "--reference", referencePath,
+      "--candidate", referencePath,
+    ]);
+
+    expect(output).toContain("Status: aligned");
+    expect(output).toContain("Coverage: 18/18 reference resources");
+    expect(output).toContain("Scope: profile-contract equivalence; model behavior is not guaranteed.");
+  });
+
+  test.skipIf(!hasPrivateBenchmarks)("reports frozen recovered Jarvis content drift from the final reference", async () => {
+    const referencePath = join(import.meta.dir, "..", "docs", "benchmarks", "jarvis-reference-bundle", "gentlesmith.profile.yaml");
+    const recoveredPath = join(import.meta.dir, "..", "docs", "benchmarks", "jarvis-recovered-bundle-2026-07-07", "gentlesmith.profile.yaml");
+
+    const report = await compareProfileManifests({
+      referencePath,
+      candidatePath: recoveredPath,
+    });
+
+    expect(report.status).toBe("candidate-has-gaps");
+    expect(report.summary).toMatchObject({
+      referenceResources: 18,
+      candidateResources: 18,
+      matched: 18,
+      missing: 0,
+      extra: 0,
+      changed: 5,
+    });
+    expect(report.changed).toContainEqual(expect.objectContaining({
+      id: "learning-partner",
+      changes: ["content: changed"],
+    }));
+    expect(report.changed).toContainEqual(expect.objectContaining({
+      id: "harness-safety",
+      changes: ["content: changed"],
+    }));
+    for (const id of ["engram", "gentle-ai-plumbing", "sdd-agent-teams"]) {
+      expect(report.changed).toContainEqual(expect.objectContaining({
+        id,
+        changes: [expect.stringMatching(/^description: /)],
+      }));
+    }
+  });
+
+  test.skipIf(!hasPrivateBenchmarks)("compares artifact content, effective exposure, and canonical capability metadata", async () => {
+    const referenceDir = join(import.meta.dir, "..", "docs", "benchmarks", "jarvis-reference-bundle");
+    const candidateDir = await mkdtemp(join(tmpdir(), "gentlesmith-contract-compare-"));
+    try {
+      await cp(referenceDir, candidateDir, { recursive: true });
+      const manifestPath = join(candidateDir, "gentlesmith.profile.yaml");
+      const artifactPath = join(candidateDir, "artifacts", "context", "learning-partner.md");
+      const mentionPath = join(candidateDir, "artifacts", "integrations", "gentle-ai-plumbing.md");
+      const derivationPath = join(candidateDir, "artifacts", "workflows", "profile-derivation.md");
+      const manifest = await readFile(manifestPath, "utf8");
+      await Bun.write(manifestPath, manifest
+        .replace("artifacts/context/learning-partner.md\n    exposure: embed", "artifacts/context/learning-partner.md\n    exposure: mention")
+        .replace("provider: engram", "provider: engram-next")
+        .replaceAll("targets: [claude, codex, gemini, opencode]", "targets: [opencode, gemini, codex, claude]"));
+      const artifact = await readFile(artifactPath, "utf8");
+      await Bun.write(artifactPath, artifact.replace("Teach while helping", "Guide while helping"));
+      const mention = await readFile(mentionPath, "utf8");
+      await Bun.write(mentionPath, mention.replace(
+        "description: External platform plumbing managed by gentle-ai.",
+        "description: Changed operational mention.",
+      ));
+      const derivation = await readFile(derivationPath, "utf8");
+      await Bun.write(derivationPath, derivation.replace(
+        "artifacts: [jarvis-core, collaboration-rules, harness-safety]",
+        "artifacts: [harness-safety, jarvis-core, collaboration-rules]",
+      ));
+
+      const report = await compareProfileManifests({
+        referencePath: join(referenceDir, "gentlesmith.profile.yaml"),
+        candidatePath: manifestPath,
+      });
+
+      expect(report.changed).toContainEqual(expect.objectContaining({
+        id: "learning-partner",
+        changes: ["exposure: embed -> mention", "content: changed"],
+      }));
+      expect(report.changed).toContainEqual(expect.objectContaining({
+        id: "engram",
+        changes: ["provider: engram -> engram-next"],
+      }));
+      expect(report.changed).toContainEqual(expect.objectContaining({
+        id: "gentle-ai-plumbing",
+        changes: ["content: changed"],
+      }));
+      expect(report.changed).not.toContainEqual(expect.objectContaining({ id: "context7" }));
+      expect(report.changed).not.toContainEqual(expect.objectContaining({ id: "profile-derivation-routine" }));
+    } finally {
+      await rm(candidateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("compares nested capability, skill, artifact, and target contracts", async () => {
+    const referenceDir = join(fixtures, "basic");
+    const candidateDir = await mkdtemp(join(tmpdir(), "gentlesmith-nested-contract-"));
+    try {
+      await cp(referenceDir, candidateDir, { recursive: true });
+      const manifestPath = join(candidateDir, "gentlesmith.profile.yaml");
+      const manifest = await readFile(manifestPath, "utf8");
+      await Bun.write(manifestPath, manifest
+        .replaceAll("targets: [codex, claude]", "targets: [claude, codex]")
+        .replace("Coolify API token referenced", "Changed token contract referenced")
+        .replace("Optional local Coolify CLI config.", "Changed local config contract.")
+        .replace(
+          "description: External Coolify operations skill.\n    provider: skills.sh\n    ownership: external",
+          "description: Changed skill contract.\n    provider: skills.sh\n    ownership: adopted",
+        )
+        .replace("title: Operating Safety", "title: Changed Safety")
+        .replace("adapter: markdown-managed-block", "adapter: alternate-adapter\n    mode: strict\n    overrides: { policy: guarded }"));
+      const workflowPath = join(candidateDir, "artifacts", "workflows", "coolify-deploy.md");
+      const workflow = await readFile(workflowPath, "utf8");
+      await Bun.write(workflowPath, workflow.replace("- coolify-api", "- context7"));
+
+      const report = await compareProfileManifests({
+        referencePath: join(referenceDir, "gentlesmith.profile.yaml"),
+        candidatePath: manifestPath,
+      });
+      const changes = new Map(report.changed.map((item) => [item.id, item.changes]));
+      expect(changes.get("coolify-api")).toEqual(["operational metadata: changed"]);
+      expect(changes.get("coolify-manager")).toEqual([
+        "description: External Coolify operations skill. -> Changed skill contract.",
+        "ownership: external -> adopted",
+      ]);
+      expect(changes.get("safety")).toEqual(["operational metadata: changed"]);
+      expect(changes.get("coolify-deploy")).toEqual(["operational metadata: changed"]);
+      expect(changes.get("codex")).toEqual([
+        "type: markdown-managed-block -> alternate-adapter",
+        "mode: (none) -> strict",
+        "operational metadata: changed",
+      ]);
+      expect(changes.has("context7")).toBe(false);
+    } finally {
+      await rm(candidateDir, { recursive: true, force: true });
+    }
   });
 
   test("rejects capability env values because secrets must be referenced, not stored", () => {
@@ -603,6 +1080,39 @@ Ship the previous sprint.
     ]);
   });
 
+  test("projects mixed-safe managed regions before cataloging human sections", () => {
+    const source = `## Rules
+
+Human before.
+<!-- gentle-ai:sdd-orchestrator -->
+Managed outer.
+<!-- gentle-ai:custom-agent:name -->
+Managed nested.
+<!-- /gentle-ai:custom-agent:name -->
+<!-- /gentle-ai:sdd-orchestrator -->
+Human after.
+<!-- BEGIN:SYNAPTIC -->
+Managed Synaptic content.
+<!-- END:SYNAPTIC -->
+
+## Workflow
+
+Ship safely.
+`;
+    const inspection = inspectManagedRegions(source);
+    const projection = projectImportableMarkdown(source, inspection);
+    const catalog = catalogAgentsMarkdown(source);
+
+    expect(inspection.classification).toBe("mixed-safe");
+    expect(projection.markdown).toBe("## Rules\n\nHuman before.\n\nHuman after.\n\n\n## Workflow\n\nShip safely.\n");
+    expect(catalog.artifacts.map((artifact) => artifact.frontmatter.name)).toEqual(["rules", "workflow"]);
+    expect(catalog.artifacts.map((artifact) => artifact.body).join("\n")).not.toContain("Managed");
+    expect(catalog.skipped.slice(0, 2)).toEqual([
+      { title: "gentle-ai:sdd-orchestrator", disposition: "exclude", reason: "managed gentle-ai region excluded from import" },
+      { title: "synaptic:document", disposition: "exclude", reason: "managed synaptic region excluded from import" },
+    ]);
+  });
+
   test("excludes standalone transient sections from durable AGENTS.md artifacts", () => {
     const catalog = catalogAgentsMarkdown("## Rules\n\nAlways verify.\n\n## Goal\n\nFinish yesterday's task.\n");
 
@@ -642,6 +1152,37 @@ describe("import source safety", () => {
         .rejects.toThrow("Refusing to import generated agent output");
       await expect(assertImportableSource({ scan, sourcePath, force: true }))
         .resolves.toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("classifies managed sources and keeps force from bypassing malformed rejection", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-managed-source-"));
+    const paths = {
+      mixed: join(root, "mixed.md"),
+      foreign: join(root, "foreign.md"),
+      canonical: join(root, "canonical.md"),
+      legacy: join(root, "legacy.md"),
+      malformed: join(root, "malformed.md"),
+    };
+    try {
+      await Bun.write(paths.mixed, "## Rules\n\nHuman.\n<!-- gentle-ai:persona -->\nManaged.\n<!-- /gentle-ai:persona -->\n");
+      await Bun.write(paths.foreign, "<!-- gentle-ai:persona -->\nManaged.\n<!-- /gentle-ai:persona -->\n");
+      await Bun.write(paths.canonical, "<!-- gentle-ai-overlay:gentlesmith -->\nGenerated.\n<!-- /gentle-ai-overlay:gentlesmith -->\n");
+      await Bun.write(paths.legacy, "<!-- agents-system:start -->\nLegacy.\n<!-- agents-system:end -->\n");
+      await Bun.write(paths.malformed, "## Rules\n\nHuman.\n<!-- gentle-ai:unclosed -->\nManaged.\n");
+      const scan = await scanAgentSetup({ cwd: root, homeDir: join(root, "home"), extraPaths: Object.values(paths) });
+      const byPath = new Map(scan.candidates.map((candidate) => [candidate.path, candidate]));
+
+      expect(byPath.get(paths.mixed)?.managedClassification).toBe("mixed-safe");
+      expect(byPath.get(paths.foreign)?.managedClassification).toBe("foreign-only");
+      expect(byPath.get(paths.canonical)).toMatchObject({ kind: "generated", managedClassification: "gentlesmith-owned" });
+      expect(byPath.get(paths.legacy)).toMatchObject({ kind: "generated", managedClassification: "gentlesmith-owned" });
+      expect(byPath.get(paths.malformed)?.managedClassification).toBe("malformed");
+      await expect(assertImportableSource({ scan, sourcePath: paths.foreign })).rejects.toThrow("foreign-only");
+      await expect(assertImportableSource({ scan, sourcePath: paths.foreign, force: true })).resolves.toBeUndefined();
+      await expect(assertImportableSource({ scan, sourcePath: paths.malformed, force: true })).rejects.toThrow("malformed managed regions");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -933,7 +1474,26 @@ describe("import command", () => {
       } finally {
         process.chdir(previousCwd);
       }
+      await expect(readFile(join(outDir, "gentlesmith.profile.yaml"), "utf8")).rejects.toThrow();
+    } finally {
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
+  test("rejects malformed managed sources with force before creating a bundle", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-import-malformed-"));
+    const home = join(root, "home");
+    const source = join(root, "AGENTS.md");
+    const outDir = join(root, "draft");
+    const originalHome = process.env.HOME;
+
+    await Bun.write(source, "## Rules\n\nHuman.\n<!-- gentle-ai:unclosed -->\nManaged.\n");
+    try {
+      process.env.HOME = home;
+      await expect(withMutedConsole(() => runImport(["jarvis", "--source", source, "--out", outDir, "--force"])))
+        .rejects.toThrow("malformed managed regions");
       await expect(readFile(join(outDir, "gentlesmith.profile.yaml"), "utf8")).rejects.toThrow();
     } finally {
       if (originalHome === undefined) delete process.env.HOME;
