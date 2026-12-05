@@ -78,6 +78,12 @@ interface MarkerGrammar {
   id: string | ((match: RegExpMatchArray) => string);
 }
 
+/** gentle-ai deletes or rewrites unpaired marker strings anywhere in a file it syncs,
+ * so even a partial literal in prose is unsafe to adopt or emit. */
+export function containsGentleAiMarkerLiteral(text: string): boolean {
+  return text.includes("<!-- gentle-ai:") || text.includes("<!-- /gentle-ai:");
+}
+
 const GRAMMARS: readonly MarkerGrammar[] = [
   { owner: "gentlesmith", syntax: "gentlesmith-canonical", id: "gentlesmith:document",
     open: /<!-- gentle-ai-overlay:gentlesmith -->/, close: /<!-- \/gentle-ai-overlay:gentlesmith -->/ },
@@ -158,6 +164,33 @@ export function inspectManagedRegions(source: string): ManagedInspection {
     topLevelSpans,
     diagnostics,
   };
+}
+
+/** Inspect the existing ASCII marker grammar without decoding opaque body bytes.
+ * One Latin-1 code unit represents one source byte; only byte ranges are consumed
+ * by byte writers. This projection is never re-encoded into document content. */
+export function inspectManagedRegionBytes(source: Uint8Array): ManagedInspection {
+  const inspected = inspectManagedRegions(Buffer.from(source).toString("latin1"));
+  // Bodies may be opaque, but marker tokens retain their existing valid encoding
+  // and grammar. Decode tokens only; never decode/re-encode surrounding bytes.
+  for (const marker of inspected.markers) {
+    try {
+      const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        source.subarray(marker.range.utf16Start, marker.range.utf16End));
+      const parsed = inspectManagedRegions(raw).markers;
+      if (parsed.length !== 1 || parsed[0]!.raw !== raw || parsed[0]!.owner !== marker.owner
+        || parsed[0]!.syntax !== marker.syntax || parsed[0]!.role !== marker.role) {
+        inspected.classification = "malformed";
+      } else { marker.raw = raw; marker.id = parsed[0]!.id; }
+    } catch { inspected.classification = "malformed"; }
+  }
+  for (const span of inspected.spans) span.id = span.open.id;
+  for (const range of [...inspected.markers.map(marker => marker.range), ...inspected.spans.map(span => span.range)]) {
+    range.utf8Start = range.utf16Start;
+    range.utf8End = range.utf16End;
+  }
+  for (const diagnostic of inspected.diagnostics) diagnostic.byteOffset = diagnostic.utf16Offset;
+  return inspected;
 }
 
 export function projectImportableMarkdown(

@@ -14,6 +14,7 @@ import { detectCapabilities } from "../src/application/detect-capabilities";
 import { discoverSkills } from "../src/application/discover-skills";
 import { buildRehydrationPlan } from "../src/application/rehydration-plan";
 import { collectLocalRehydrationEnvironment } from "../src/adapters/local-rehydration-environment";
+import { compareProfileManifests, type ProfileComparisonReport } from "../src/application/profile-comparison";
 
 export async function runProfileV1Command(args: string[]): Promise<string> {
   const [command, ...rest] = args;
@@ -22,7 +23,47 @@ export async function runProfileV1Command(args: string[]): Promise<string> {
   if (command === "inspect") return runInspect(rest);
   if (command === "assimilate") return runAssimilate(rest);
   if (command === "rehydrate") return runRehydrate(rest);
+  if (command === "compare") return runCompare(rest);
   throw new Error(`Unknown profile v1 command: ${command ?? "(missing)"}`);
+}
+
+async function runCompare(args: string[]): Promise<string> {
+  const referencePath = readRequiredFlag(args, "--reference");
+  const candidatePath = readRequiredFlag(args, "--candidate");
+  const report = await compareProfileManifests({ referencePath, candidatePath });
+  if (args.includes("--json")) return `${JSON.stringify(report, null, 2)}\n`;
+  return renderComparisonReport(report);
+}
+
+function renderComparisonReport(report: ProfileComparisonReport): string {
+  const lines = [
+    `Profile comparison: ${report.candidate} vs ${report.reference}`,
+    `Status: ${report.status}`,
+    "Scope: profile-contract equivalence; model behavior is not guaranteed.",
+    `Coverage: ${report.summary.matched}/${report.summary.referenceResources} reference resources`,
+    `Missing: ${report.summary.missing}  Changed: ${report.summary.changed}  Extra: ${report.summary.extra}`,
+  ];
+
+  if (report.missing.length > 0) {
+    lines.push("", "Missing from candidate:");
+    for (const resource of report.missing) lines.push(`- ${resource.kind} ${resource.id}${resource.type ? ` [${resource.type}]` : ""}`);
+  }
+
+  if (report.changed.length > 0) {
+    lines.push("", "Changed resources:");
+    for (const resource of report.changed) {
+      lines.push(`- ${resource.kind} ${resource.id}`);
+      for (const change of resource.changes) lines.push(`  ${change}`);
+    }
+  }
+
+  if (report.extra.length > 0) {
+    lines.push("", "Extra in candidate:");
+    for (const resource of report.extra) lines.push(`- ${resource.kind} ${resource.id}${resource.type ? ` [${resource.type}]` : ""}`);
+  }
+
+  lines.push("");
+  return lines.join("\n");
 }
 
 async function runRehydrate(args: string[]): Promise<string> {

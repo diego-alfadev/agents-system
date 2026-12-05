@@ -24,21 +24,13 @@ pnpm add -g gentlesmith@beta
 
 Development from a local checkout remains available with `bun link`, but the package install is the normal path.
 
-## Step 2 — Forge a profile draft
+## Step 2 — Scan and import a profile draft
 
-```bash
-gentlesmith forge debugger
-```
-
-`forge` bootstraps `~/.gentlesmith` if needed, runs a short guided interview, caches discovery under `~/.gentlesmith/discovery/`, and writes a reviewable handoff bundle under `~/.gentlesmith/forges/`. Give its `handoff.md` to your coding agent; it will propose/write local profile files under `~/.gentlesmith`. Use `--blank`, `--custom`, or `--quick` when you want less guidance or more control.
+Follow the canonical runnable sequence in the README Quickstart. `scan` is read-only. It finds importable agent instructions and capability hints before `import` writes an isolated Profile v1 draft. Import does not change an installed target or its destination.
 
 ## Step 3 — Review, preview, apply
 
-```bash
-gentlesmith export --profile debugger
-gentlesmith apply debugger          # preview only
-gentlesmith apply debugger --apply  # write profile switch
-```
+The Quickstart initializes runtime state, lists actual target availability, and labels its target name as an example rather than a guarantee. Choose an installed, enabled `managed-block` or `prepend` target. Preview is read-only: it does not write the destination or rebind the installed target. Proceed only when JSON `conflicts` is empty and `previewHash` is present, then copy and run the fully populated command from `nextAction`. If any input changes, preview again.
 
 Use the cockpit if you prefer guided navigation:
 
@@ -49,31 +41,8 @@ gentlesmith browse
 Safety contract:
 
 - no final agent config writes without `--apply` or TUI confirmation;
-- previews are written under `~/.gentlesmith/.last-rendered/`;
+- Profile v1 preview does not write a preview artifact or alter the target binding;
 - exports are written under `~/.gentlesmith/exports/`;
-- switch back with `gentlesmith apply jarvis --apply`.
-
-## Advanced / legacy setup
-
-If you only want deterministic bootstrap:
-
-```bash
-gentlesmith init
-```
-
-Manual deterministic forge fallback:
-
-```bash
-gentlesmith forge --manual
-```
-
-If you used an old pre-release runtime and want a fresh start, back it up instead of deleting it:
-
-```bash
-[ -d ~/.gentlesmith ] && mv ~/.gentlesmith ~/.gentlesmith.backup.$(date +%Y%m%d-%H%M%S)
-```
-
-Keep the backup until you have copied any personal profiles/fragments you still need.
 
 ## Optional local env files
 
@@ -138,63 +107,13 @@ export SSH_HOST_PROD="user@ip"
 
 Windows users: same file, same syntax — agents can parse `export KEY=VALUE` lines cross-platform.
 
-## Profiles
+## Installed target requirement
 
-Built-in profile templates are in `profiles/`; machine-local profiles live in `~/.gentlesmith/profiles/`:
-
-| Profile | What it includes | Use case |
-|---------|-----------------|----------|
-| `jarvis` | Jarvis-inspired persona + standard developer rules | Daily driver baseline |
-| `surgical` | Minimal rules only, no persona/env/toolchain assumptions | CI, sensitive repos, focused tasks |
-
-To create your own persona for this machine, prefer:
-
-```bash
-gentlesmith forge
-```
-
-Or edit runtime-home manually:
-
-```bash
-mkdir -p ~/.gentlesmith/fragments-local/persona
-cp fragments/persona/jarvis.md ~/.gentlesmith/fragments-local/persona/my-persona.md
-# Edit it, then reference persona/my-persona from ~/.gentlesmith/profiles/<your-profile>.yaml
-```
-
-## Targets
-
-Target templates live in `targets/`; installed machine-local targets live in `~/.gentlesmith/targets/`. Example installed target:
-
-```yaml
-agent: claude
-profile: jarvis          # or your own profile name
-destination: ~/.claude/CLAUDE.md   # macOS/Linux
-# destination: C:\Users\You\.claude\CLAUDE.md  # Windows
-mode: prepend
-```
-
-OpenCode selectable profiles use:
-
-```yaml
-agent: opencode
-profile: yourname
-destination: ~/.config/opencode/opencode.json
-mode: opencode-agent
-```
-
-gentlesmith only writes `agent.gentlesmith-*` keys in OpenCode config.
-
-Windows note: gentlesmith resolves `~` via the user home directory, so `~/.claude/CLAUDE.md` works cross-platform.
-
-If you previously used an older repo-local setup and want to import detected overlays:
-
-```bash
-gentlesmith migrate
-```
+Profile v1 preview and apply require one already-installed, enabled `managed-block` or `prepend` target. The beta happy path does not ask you to rebind it manually. If no suitable target exists, stop after import and inspect the portable draft; target installation is a separate lifecycle concern.
 
 ## Verify
 
-Open your agent (Claude Desktop, etc.) and check the system prompt includes your fragments.
+Open the agent represented by your selected target and confirm its destination includes the reviewed Profile v1 content.
 
 ---
 
