@@ -78,6 +78,12 @@ interface MarkerGrammar {
   id: string | ((match: RegExpMatchArray) => string);
 }
 
+/** gentle-ai deletes or rewrites unpaired marker strings anywhere in a file it syncs,
+ * so even a partial literal in prose is unsafe to adopt or emit. */
+export function containsGentleAiMarkerLiteral(text: string): boolean {
+  return text.includes("<!-- gentle-ai:") || text.includes("<!-- /gentle-ai:");
+}
+
 const GRAMMARS: readonly MarkerGrammar[] = [
   { owner: "gentlesmith", syntax: "gentlesmith-canonical", id: "gentlesmith:document",
     open: /<!-- gentle-ai-overlay:gentlesmith -->/, close: /<!-- \/gentle-ai-overlay:gentlesmith -->/ },

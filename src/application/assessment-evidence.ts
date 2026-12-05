@@ -22,7 +22,6 @@ export interface AssessmentEnvironmentEvidence {
     profiles: Array<{
       path: string;
       name?: string;
-      description?: string;
       include: string[];
     }>;
     targets: Array<{
@@ -100,7 +99,6 @@ async function collectProfiles(directory: string, warnings: string[]) {
       result.push({
         path,
         name: stringValue(parsed.name),
-        description: stringValue(parsed.description),
         include: stringArray(parsed.include),
       });
     } catch (error) {
