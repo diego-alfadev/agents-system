@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import type { LoadMapFs } from "../domain/load-rules";
+import type { AuditFs } from "../application/audit";
 
-export function createNodeLoadMapFs(): LoadMapFs {
+export function createNodeLoadMapFs(): AuditFs {
   return {
     stat(path) {
       try {
@@ -22,6 +22,13 @@ export function createNodeLoadMapFs(): LoadMapFs {
     readText(path) {
       try {
         return readFileSync(path, "utf8");
+      } catch {
+        return null;
+      }
+    },
+    readBytes(path) {
+      try {
+        return new Uint8Array(readFileSync(path));
       } catch {
         return null;
       }

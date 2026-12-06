@@ -97,6 +97,7 @@ export interface LoadMapEntry {
   order: number;
   loadTiming: LoadTiming;
   sizeBytes?: number;
+  loadedBytes?: number;
   status: LoadStatus;
   reason?: string;
   source: string;
@@ -430,7 +431,8 @@ function applyLimits(drafts: Draft[]): void {
       markSkipped(item, `exceeds combined ${limits.label} cap`);
     } else if (used + item.sizeBytes > limits.maxBytes) {
       item.status = "truncated";
-      item.reason = `exceeds combined ${limits.label} cap; ${limits.maxBytes - used} of ${item.sizeBytes} bytes kept`;
+      item.loadedBytes = limits.maxBytes - used;
+      item.reason = `exceeds combined ${limits.label} cap; ${item.loadedBytes} of ${item.sizeBytes} bytes kept`;
     }
     totals.set(group, used + item.sizeBytes);
   }

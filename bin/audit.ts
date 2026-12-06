@@ -1,47 +1,66 @@
 #!/usr/bin/env bun
 
 import { homedir } from "node:os";
-import type { AgentId, LoadMapEntry } from "../src/domain/load-rules";
-import { buildLoadMap, LOAD_MAP_AGENTS, type LoadMapResult } from "../src/application/load-map";
+import type { AgentId } from "../src/domain/load-rules";
+import type { OwnedBlock } from "../src/domain/block-ownership";
+import { LOAD_MAP_AGENTS } from "../src/application/load-map";
+import { buildAudit, type AuditEntry, type AuditResult } from "../src/application/audit";
 import { createNodeLoadMapFs } from "../src/adapters/node-load-map-fs";
 
 export async function runAudit(args = process.argv.slice(3)): Promise<void> {
-  const agentIndex = args.indexOf("--agent");
   let agents: AgentId[] | undefined;
-  if (agentIndex !== -1) {
-    const requested = args[agentIndex + 1];
-    if (!requested || !LOAD_MAP_AGENTS.includes(requested as AgentId)) {
-      console.error(`Unknown agent: ${requested ?? "(missing)"}. Expected one of: ${LOAD_MAP_AGENTS.join(", ")}`);
-      process.exit(1);
+  let json = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--json") {
+      json = true;
+    } else if (arg === "--agent") {
+      const requested = args[++index];
+      if (!requested || !LOAD_MAP_AGENTS.includes(requested as AgentId)) {
+        fail(`Unknown agent: ${requested ?? "(missing)"}. Expected one of: ${LOAD_MAP_AGENTS.join(", ")}`);
+      }
+      agents = [requested as AgentId];
+    } else {
+      fail(`Unknown option: ${arg}. Usage: gentlesmith audit [--agent <id>] [--json]`);
     }
-    agents = [requested as AgentId];
   }
-  const result = buildLoadMap(
+  const result = buildAudit(
     { home: homedir(), cwd: process.cwd(), env: process.env, platform: process.platform },
     createNodeLoadMapFs(),
     { agents },
   );
-  if (args.includes("--json")) {
-    console.log(JSON.stringify(result, null, 2));
-    return;
-  }
-  console.log(renderLoadMap(result));
+  console.log(json ? JSON.stringify(result, null, 2) : renderAudit(result));
 }
 
-export function renderLoadMap(result: LoadMapResult): string {
+function fail(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+
+export function renderAudit(result: AuditResult): string {
   const lines = [`gentlesmith — audit (load rules checked ${result.rulesCheckedAt})`];
   for (const agent of result.agents) {
     const entries = result.entries.filter((entry) => entry.agent === agent.id);
     const shown = entries.filter((entry) => entry.status !== "not_present");
     lines.push("", `${agent.id} (${agent.label}) — config home ${agent.configHome}${agent.configHomeSource === "default" ? "" : ` [${agent.configHomeSource}]`}`);
-    for (const entry of shown) lines.push(renderEntry(entry));
+    for (const entry of shown) lines.push(...renderEntry(entry));
     lines.push(`  ${entries.length - shown.length} checked locations not present (use --json for the full map)`);
+    lines.push(`  ownership (loaded bytes): ${Object.entries(agent.ownership).map(([owner, bytes]) => `${owner} ${bytes}`).join(" · ")}`);
   }
   return lines.join("\n");
 }
 
-function renderEntry(entry: LoadMapEntry): string {
+function renderEntry(entry: AuditEntry): string[] {
   const size = entry.sizeBytes === undefined ? "" : ` (${entry.sizeBytes} B)`;
-  const head = `  ${String(entry.order).padStart(3)} ${entry.status.padEnd(9)} ${entry.artifactKind.padEnd(12)} ${entry.scope.padEnd(13)} ${entry.path}${size}`;
-  return entry.reason ? `${head}\n        ${entry.reason}` : head;
+  const out = [`  ${String(entry.order).padStart(3)} ${entry.status.padEnd(9)} ${entry.artifactKind.padEnd(12)} ${entry.scope.padEnd(13)} ${entry.path}${size}`];
+  if (entry.reason) out.push(`        ${entry.reason}`);
+  for (const block of entry.blocks ?? []) out.push(renderBlock(block));
+  return out;
+}
+
+function renderBlock(block: OwnedBlock): string {
+  const label = block.id ?? block.diagnostic ?? "";
+  const cut = block.cap === "partial" ? "  [cut by cap]" : block.cap === "beyond" ? "  [beyond cap, not loaded]" : "";
+  const lines = `L${block.startLine}-${block.endLine}`;
+  return `        ${block.owner.padEnd(11)} ${lines.padEnd(11)} ${`${block.bytes} B`.padStart(9)}  ${label}${cut}`.trimEnd();
 }

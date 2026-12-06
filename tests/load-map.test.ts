@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildLoadMap } from "../src/application/load-map";
+import { buildAudit } from "../src/application/audit";
 import { createNodeLoadMapFs } from "../src/adapters/node-load-map-fs";
 
 async function tree() {
@@ -36,5 +37,39 @@ describe("buildLoadMap", () => {
     const map = buildLoadMap({ home, cwd: project, env: {}, platform: "linux", systemRoot: root }, createNodeLoadMapFs(), { agents: ["codex"] });
     expect(map.agents.map((agent) => agent.id)).toEqual(["codex"]);
     expect(new Set(map.entries.map((entry) => entry.agent))).toEqual(new Set(["codex"]));
+  });
+});
+
+describe("buildAudit", () => {
+  test("attributes blocks of loaded instructions and sums loaded bytes per owner and agent", async () => {
+    const { root, home, project } = await tree();
+    await mkdir(join(home, ".codex"), { recursive: true });
+    const region = "<!-- gentle-ai:persona -->\n" + "g".repeat(20 * 1024) + "\n<!-- /gentle-ai:persona -->\n";
+    await Bun.write(join(home, ".codex", "AGENTS.md"), "user head\n" + region);
+    const projectText = "intro\n<!-- gentle-ai-overlay:gentlesmith -->\n" + "s".repeat(20 * 1024) + "\n<!-- /gentle-ai-overlay:gentlesmith -->\ntail\n";
+    await Bun.write(join(project, "AGENTS.md"), projectText);
+    const audit = buildAudit({ home, cwd: project, env: {}, platform: "linux", systemRoot: root }, createNodeLoadMapFs(), { agents: ["codex"] });
+
+    expect(audit.schema).toBe("gentlesmith.audit/v1");
+    expect(JSON.parse(JSON.stringify(audit))).toEqual(audit);
+    const [globalEntry, projectEntry] = audit.entries.filter((entry) => entry.artifactKind === "instructions" && entry.present);
+    expect(globalEntry.blocks?.map((block) => block.owner)).toEqual(["user", "gentle-ai", "user"]);
+    expect(globalEntry.blocks?.every((block) => block.cap === undefined)).toBe(true);
+    expect(projectEntry.status).toBe("truncated");
+    const loaded = 32 * 1024 - globalEntry.sizeBytes!;
+    expect(projectEntry.loadedBytes).toBe(loaded);
+    expect(projectEntry.blocks?.map(({ owner, cap }) => ({ owner, cap }))).toEqual([
+      { owner: "user", cap: "inside" },
+      { owner: "gentlesmith", cap: "partial" },
+      { owner: "user", cap: "beyond" },
+    ]);
+    expect(audit.agents[0].ownership).toEqual({
+      user: "user head\n".length + 1 + "intro\n".length,
+      gentlesmith: loaded - "intro\n".length,
+      "gentle-ai": region.length - 1,
+      synaptic: 0,
+      unknown: 0,
+    });
+    expect(audit.entries.filter((entry) => entry.artifactKind === "settings").every((entry) => entry.blocks === undefined)).toBe(true);
   });
 });

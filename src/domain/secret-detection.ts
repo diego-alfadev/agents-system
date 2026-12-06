@@ -23,7 +23,7 @@ export interface RedactionResult {
 }
 
 const SAFE_SECRET_REFERENCE = /^(?:\$\{env:[A-Z_][A-Z0-9_]*\}|\$\{[A-Z_][A-Z0-9_]*\}|\$[A-Z_][A-Z0-9_]*|<redacted>|\*+)$/i;
-const INLINE_ASSIGNMENT = /\b[A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b["']?\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|([^\s,;]+))/gi;
+const INLINE_ASSIGNMENT = /\b[A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b["']?\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|([^\s,;"']+))/gi;
 const LITERALS: Array<[SecretKind, RegExp]> = [
   ["openai-key", /\bsk-[A-Za-z0-9_-]{16,}/gi],
   ["github-token", /\bgh[pousr]_[A-Za-z0-9]{20,}/gi],

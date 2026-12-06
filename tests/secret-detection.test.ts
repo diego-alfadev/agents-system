@@ -114,4 +114,8 @@ describe("secret redaction", () => {
   test("leaves text unchanged when the home directory is the filesystem root", () => {
     expect(redactSecrets("/etc/hosts", { homeDir: "/" })).toEqual({ text: "/etc/hosts", counts: {}, homePaths: 0 });
   });
+
+  test("an empty quoted value is not a secret", () => {
+    expect(detectSecrets(`PASSWORD=""\nAPI_TOKEN: ''`)).toEqual([]);
+  });
 });
