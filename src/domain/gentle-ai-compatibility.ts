@@ -1,6 +1,44 @@
+import { resolve } from "node:path";
+
 // Only releases whose instruction-file ownership was checked against upstream source. 4.0.0, 4.4.x and
 // 4.5.x move owned content between files per agent and need per-carrier modelling before they can be listed.
 export const SUPPORTED_GENTLE_AI_VERSIONS: readonly string[] = Object.freeze(["2.1.6", "4.1.0", "4.1.1", "4.2.0", "4.3.0", "4.3.1"]);
+
+/** A release verified for one instruction file only, named by its path relative to HOME. Writes to
+ * any other carrier under that release stay blocked. `blockedWhenInstalled` lists the gentle-ai agents
+ * whose writer targets the file in that release but whose ownership Gentlesmith does not model. */
+export interface FileScopedGentleAiVersion {
+  version: string;
+  releaseCommit: string;
+  file: string;
+  blockedWhenInstalled: readonly string[];
+}
+
+// Checked against the v5.1.0 tag source:
+// - .claude/CLAUDE.md: the claude adapter still writes ~/.claude/CLAUDE.md with markdown sections, and
+//   the marker grammar and markdown section merge are unchanged since 4.3.1 (the adapter diff is only
+//   the v4 to v5 module path).
+// - AGENTS.md: the only writer of ~/AGENTS.md is the openclaw adapter (markdown sections, same marker
+//   grammar), which Gentlesmith does not model, so the file is admitted only while openclaw is absent.
+// Codex (~/.codex/AGENTS.md plus on-demand modules) and Gemini/Antigravity (imports into ~/.gemini)
+// move owned content between files and are deliberately not listed.
+export const FILE_SCOPED_GENTLE_AI_VERSIONS: readonly FileScopedGentleAiVersion[] = Object.freeze([
+  Object.freeze({ version: "5.1.0", releaseCommit: "d64b1c1baa22cf34d3a8da29050d57103a07cf6a", file: ".claude/CLAUDE.md", blockedWhenInstalled: Object.freeze([]) }),
+  Object.freeze({ version: "5.1.0", releaseCommit: "d64b1c1baa22cf34d3a8da29050d57103a07cf6a", file: "AGENTS.md", blockedWhenInstalled: Object.freeze(["openclaw"]) }),
+]);
+
+/** The file-scoped entry for `version` whose file is `path` under `home`, if any. */
+export function fileScopedGentleAiVersion(
+  entries: readonly FileScopedGentleAiVersion[], version: string, home: string, path: string,
+): FileScopedGentleAiVersion | undefined {
+  const target = resolve(path);
+  return entries.find((entry) => entry.version === version && resolve(home, entry.file) === target);
+}
+
+/** Installed agents that keep a file-scoped entry blocked. */
+export function blockingInstalledAgents(entry: FileScopedGentleAiVersion, installedAgents: readonly string[]): string[] {
+  return entry.blockedWhenInstalled.filter((agent) => installedAgents.includes(agent));
+}
 
 export type CompatibilityStatus ="compatible" | "incompatible" | "ambiguous";
 export type GentleAiProvenanceStatus = "verified" | "missing" | "dirty" | "unverified" | "conflicting";

@@ -46,7 +46,7 @@ import {
   retireMarkdownH2ByteSections,
   type RetiredMarkdownH2ByteSection,
 } from "../domain/markdown-h2-sections";
-import { SUPPORTED_GENTLE_AI_VERSIONS, type CompatibilityDecision } from "../domain/gentle-ai-compatibility";
+import { FILE_SCOPED_GENTLE_AI_VERSIONS, SUPPORTED_GENTLE_AI_VERSIONS, type CompatibilityDecision } from "../domain/gentle-ai-compatibility";
 
 interface MigrationPreviewRecord {
   target: string;
@@ -1104,7 +1104,7 @@ async function authorizeSynthesizedMigration(
       cwd: process.cwd(),
     }),
     gentleAiCompatibilityDecision: input.gentleAiCompatibilityDecision,
-    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS,
+    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, fileScopedGentleAiVersions: FILE_SCOPED_GENTLE_AI_VERSIONS,
     synapticCarrierInputs: [destinationIdentity],
     observedAt: "1970-01-01T00:00:00.000Z",
   });

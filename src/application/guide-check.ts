@@ -6,6 +6,7 @@ import {
   type NamedTarget, type RuntimePaths, type TargetSpec,
 } from "../../bin/runtime";
 import { parseGentleAiState, type GentleAiVersionObservation } from "../adapters/local-manager-ownership-evidence";
+import { blockingInstalledAgents, fileScopedGentleAiVersion, type FileScopedGentleAiVersion } from "../domain/gentle-ai-compatibility";
 import { inspectManagedRegionBytes } from "../domain/managed-regions";
 import { AdoptionRefusal, checkAdoptionTarget, describeUnmanagedSegments, planAdoptionSpan, planLegacyRegionAdoption } from "./adopt-existing";
 import { observeDeploymentStatus, type TargetStatus } from "./deployment-status";
@@ -23,6 +24,7 @@ export interface GuideCheckDependencies {
   home: string;
   observeGentleAi: () => Promise<GentleAiVersionObservation>;
   supportedGentleAiVersions: readonly string[];
+  fileScopedGentleAiVersions?: readonly FileScopedGentleAiVersion[];
 }
 
 /** A registered target whose bound Profile v1 manifest renders its Gentlesmith region is managed, not
@@ -52,11 +54,20 @@ export async function checkGuideTargets(
     candidates.push(...templates.filter(target => DEFAULT_TEMPLATES.includes(target.name)).map(target => ({ target, installed: false })));
   }
 
-  let gentleAi: Promise<string | undefined> | undefined;
+  const gentleAi = new Map<string, Promise<string | undefined>>();
+  let observation: Promise<GentleAiVersionObservation> | undefined;
+  const observedDeps = { ...deps, observeGentleAi: () => observation ??= deps.observeGentleAi() };
   let status: Promise<TargetStatus[]> | undefined;
   const context: Context = {
     paths, home: deps.home,
-    gentleAiRefusal: () => gentleAi ??= gentleAiRefusal(deps),
+    gentleAiRefusal: (path, written) => {
+      const key = `${path}\0${written}`;
+      const known = gentleAi.get(key);
+      if (known) return known;
+      const refusal = gentleAiRefusal(observedDeps, path, written);
+      gentleAi.set(key, refusal);
+      return refusal;
+    },
     status: async name => (await (status ??= observeDeploymentStatus(paths).then(report => report.targets))).find(item => item.name === name),
   };
   const targets: GuideCheckEntry[] = [];
@@ -78,7 +89,8 @@ export async function checkGuideTargets(
 interface Context {
   paths: RuntimePaths;
   home: string;
-  gentleAiRefusal(): Promise<string | undefined>;
+  /** `written` is the file a write lands in: the destination itself or the file its link resolves to. */
+  gentleAiRefusal(path: string, written: string): Promise<string | undefined>;
   status(name: string): Promise<TargetStatus | undefined>;
 }
 
@@ -130,10 +142,10 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
       return entry("managed-in-sync", "The Gentlesmith region matches the bound Profile v1 manifest.",
         { command: "gentlesmith status", writes: "nothing" });
     }
-    if (managed !== "drifted") return legacyEntry({ name, path, installed, source: bytes!, registrationCommand, linkNote }, context);
+    if (managed !== "drifted") return legacyEntry({ name, path, written: link?.resolved ?? path, installed, source: bytes!, registrationCommand, linkNote }, context);
   }
 
-  const gentleAi = await context.gentleAiRefusal();
+  const gentleAi = await context.gentleAiRefusal(path, link?.resolved ?? path);
   if (gentleAi) return entry("refused", gentleAi);
   const kind: GuideCase = content === "gentlesmith" ? "managed-drifted" : content;
   const foreign = bytes ? inspectManagedRegionBytes(bytes).topLevelSpans.length : 0;
@@ -167,7 +179,7 @@ async function checkTarget(target: NamedTarget, installed: boolean, context: Con
 }
 
 /** Earlier Gentlesmith output: register the target first, then adopt its region in place. */
-async function legacyEntry(input: { name: string; path: string; installed: boolean; source: Buffer; registrationCommand?: string; linkNote: string },
+async function legacyEntry(input: { name: string; path: string; written: string; installed: boolean; source: Buffer; registrationCommand?: string; linkNote: string },
   context: Context): Promise<GuideCheckEntry> {
   const { name, path, installed } = input;
   const entry = (kind: GuideCase, reason: string, next: GuideNext = NOTHING): GuideCheckEntry => ({ target: name, path, case: kind, reason: reason + input.linkNote, next });
@@ -177,7 +189,7 @@ async function legacyEntry(input: { name: string; path: string; installed: boole
     if (error instanceof AdoptionRefusal) return entry("refused", error.message);
     throw error;
   }
-  const refusal = await context.gentleAiRefusal();
+  const refusal = await context.gentleAiRefusal(path, input.written);
   if (refusal) return entry("refused", refusal);
   const reason = `Earlier Gentlesmith output (${legacy.interior.length} bytes inside its region${legacy.foreignRegions > 0 ? `, followed by ${legacy.foreignRegions} gentle-ai region(s) that stay untouched` : ""}) that no registered Profile v1 binding manages. Adopt reads only that region's interior and keeps every byte outside it.`;
   const later = legacy.unmanaged.length > 0 ? { later: describeUnmanagedSegments(legacy.unmanaged).join(" ") } : {};
@@ -232,15 +244,22 @@ function inspectionRefusal(path: string, error: unknown): string {
 }
 
 /** Mirrors the ownership evidence rule: an installed gentle-ai that is not a verified supported
- * release, or whose state cannot be read, makes every write to its carriers block. */
-async function gentleAiRefusal(deps: GuideCheckDependencies): Promise<string | undefined> {
+ * release, or whose state cannot be read, makes every write to its carriers block. A release that is
+ * verified only for named files admits a destination at one of those files, and only when the file
+ * the write lands in is that same file, so a link to another carrier cannot borrow the admission. */
+async function gentleAiRefusal(deps: GuideCheckDependencies, path: string, written: string): Promise<string | undefined> {
   const version = await deps.observeGentleAi();
   if (version.status === "absent") return undefined;
   const supported = deps.supportedGentleAiVersions.join(", ");
   if (version.status === "present-unverified") {
     return `gentle-ai${version.version ? ` ${version.version}` : ""} is installed but its version could not be verified (supported: ${supported}); ownership checks block writes until a verified supported release is installed.`;
   }
-  if (!deps.supportedGentleAiVersions.includes(version.version)) {
+  const listed = deps.supportedGentleAiVersions.includes(version.version);
+  const entries = deps.fileScopedGentleAiVersions ?? [];
+  const candidate = listed ? undefined : fileScopedGentleAiVersion(entries, version.version, deps.home, path);
+  const fileScoped = candidate && fileScopedGentleAiVersion(entries, version.version, deps.home, written) === candidate
+    ? candidate : undefined;
+  if (!listed && !fileScoped) {
     return `gentle-ai ${version.version} is not a supported version (supported: ${supported}); ownership checks block writes until a supported release is installed.`;
   }
   const statePath = join(deps.home, ".gentle-ai", "state.json");
@@ -252,8 +271,13 @@ async function gentleAiRefusal(deps: GuideCheckDependencies): Promise<string | u
     if (code === "ENOENT") return `${subject} is missing. ${STATE_CONSEQUENCE} ${STATE_REMEDY}`;
     return `${subject} cannot be read (${code ?? "unknown error"}); restore read access to it. ${STATE_CONSEQUENCE}`;
   }
-  if (parseGentleAiState(state) === undefined) {
+  const parsed = parseGentleAiState(state);
+  if (parsed === undefined) {
     return `${subject} is corrupt: it is not valid JSON or lacks the installed agent list and a known persona. ${STATE_CONSEQUENCE} ${STATE_REMEDY}`;
+  }
+  const blocking = fileScoped ? blockingInstalledAgents(fileScoped, parsed.installedAgents) : [];
+  if (blocking.length > 0) {
+    return `gentle-ai ${version.version} is supported for ${path} only while ${blocking.join(", ")} is not installed: that agent writes this file in ${version.version} and Gentlesmith does not model its ownership, so writes to it are blocked.`;
   }
   return undefined;
 }
