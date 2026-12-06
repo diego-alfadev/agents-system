@@ -26,7 +26,7 @@ import { inspectFilesystemIdentity, primaryFilesystemResourceKey, revalidateFile
 import { assertDestinationLinkUnchanged, resolveDestinationLink, type DestinationLink } from "../src/adapters/destination-link";
 import { createGentleAiVersionObserver } from "../src/adapters/gentle-ai-version-observer";
 import { createLocalManagerOwnershipEvidenceProviders, scopeManagerEvidenceToWrite } from "../src/adapters/local-manager-ownership-evidence";
-import { SUPPORTED_GENTLE_AI_VERSIONS } from "../src/domain/gentle-ai-compatibility";
+import { FILE_SCOPED_GENTLE_AI_VERSIONS, SUPPORTED_GENTLE_AI_VERSIONS } from "../src/domain/gentle-ai-compatibility";
 import { type OwnershipClaim, type OwnershipEvidenceBatch, type OwnershipEvidenceDiagnostic, type OwnershipSourceSnapshot } from "../src/domain/ownership";
 
 const PATHS = resolveRuntimePaths();
@@ -845,7 +845,7 @@ async function main() {
     await runGuideCheck(rest, target => checkGuideTargets(PATHS, { target }, {
       home: process.env.HOME ?? homedir(),
       observeGentleAi: createGentleAiVersionObserver({ path: process.env.PATH ?? "", cwd: process.cwd() }),
-      supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS,
+      supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, fileScopedGentleAiVersions: FILE_SCOPED_GENTLE_AI_VERSIONS,
     }));
     return;
   }
@@ -1052,7 +1052,7 @@ async function authorizeCommandWrites(
       path: process.env.PATH ?? "",
       cwd: process.cwd(),
     }),
-    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS,
+    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, fileScopedGentleAiVersions: FILE_SCOPED_GENTLE_AI_VERSIONS,
     synapticCarrierInputs,
   });
   const provider = localEvidenceProvider(plan.evidence);
@@ -1419,7 +1419,7 @@ async function profileV1UndoAuthority(resources: ProfileV1UndoResources) {
   const managers = createLocalManagerOwnershipEvidenceProviders({
     home: process.env.HOME ?? homedir(), carriers,
     gentleAiVersionObserver: createGentleAiVersionObserver({ path: process.env.PATH ?? "", cwd: process.cwd() }),
-    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, synapticCarrierInputs: [identityFor(resources.destination.path)],
+    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, fileScopedGentleAiVersions: FILE_SCOPED_GENTLE_AI_VERSIONS, synapticCarrierInputs: [identityFor(resources.destination.path)],
     observedAt: "1970-01-01T00:00:00.000Z",
   });
   const providers = managers.map((provider): OwnershipEvidenceProvider => {
@@ -1639,7 +1639,7 @@ async function profileV1Authority(installed: NamedTarget, candidate: TargetSpec,
   const [gentleAi, synaptic] = createLocalManagerOwnershipEvidenceProviders({
     home: process.env.HOME ?? homedir(), carriers,
     gentleAiVersionObserver: createGentleAiVersionObserver({path: process.env.PATH ?? "", cwd: process.cwd()}),
-    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, synapticCarrierInputs: [identityFor(destination.path)],
+    supportedGentleAiVersions: SUPPORTED_GENTLE_AI_VERSIONS, fileScopedGentleAiVersions: FILE_SCOPED_GENTLE_AI_VERSIONS, synapticCarrierInputs: [identityFor(destination.path)],
     observedAt: "1970-01-01T00:00:00.000Z",
   });
   const local = localEvidenceProvider([

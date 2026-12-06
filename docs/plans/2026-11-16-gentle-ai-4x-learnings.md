@@ -63,6 +63,17 @@ From tag-to-tag source diffs of `internal/` (all eight 4.x tags inspected) [U]:
 
 The marker grammar and section matching are unchanged across all of 4.0.0–4.5.0. What changes is where owned bytes live, per agent. So version support should be decided per carrier, not globally: the Claude Code carrier is unaffected by the 4.4 and 4.5 moves, while Gemini and Codex need their own modelling.
 
+### 5.1.0: admitted per file (2026-12-06)
+
+`FILE_SCOPED_GENTLE_AI_VERSIONS` admits 5.1.0 (release commit `d64b1c1`) for two files only, from the v5.1.0 tag source [U]:
+
+| File | Why it is admitted |
+|---|---|
+| `~/.claude/CLAUDE.md` | The claude adapter still writes it with markdown sections. The marker grammar and markdown section merge are unchanged since 4.3.1; the adapter diff is only the v4→v5 module path. |
+| `~/AGENTS.md` | Its only 5.1.0 writer is the openclaw adapter (markdown sections, same grammar). Gentlesmith does not model that carrier, so the file is refused while `openclaw` is in `installed_agents`. |
+
+Codex and Gemini/Antigravity stay refused. A destination that links to another file is admitted only when the linked file is the same admitted file.
+
 Two side notes:
 
 - The 4.4.0 and 4.5.0 release notes declare no breaking changes although owned content moved between files. Release notes are not a reliable ownership signal.

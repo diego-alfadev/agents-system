@@ -17,7 +17,10 @@ import {
   type FilesystemIdentitySnapshot,
 } from "./node-filesystem-identity";
 import { createMarkedRegionOwnershipEvidenceProvider } from "./marked-region-ownership-evidence";
-import type { CompatibilityDecision } from "../domain/gentle-ai-compatibility";
+import {
+  blockingInstalledAgents, fileScopedGentleAiVersion,
+  type CompatibilityDecision, type FileScopedGentleAiVersion,
+} from "../domain/gentle-ai-compatibility";
 
 export type GentleAiCarrierTarget = "codex" | "gemini-cli" | "claude-code" | "antigravity";
 export interface CanonicalLocalManagerCarrier {
@@ -37,6 +40,7 @@ export interface LocalManagerOwnershipEvidenceOptions {
   gentleAiVersionObserver: () => Promise<GentleAiVersionObservation>;
   gentleAiCompatibilityDecision?: () => Promise<CompatibilityDecision>;
   supportedGentleAiVersions?: readonly string[];
+  fileScopedGentleAiVersions?: readonly FileScopedGentleAiVersion[];
   implicatedUnknownAgentIds?: readonly string[];
   synapticCarrierInputs?: readonly FilesystemIdentityInput[];
   synapticSetupPaths?: readonly string[];
@@ -181,14 +185,23 @@ async function collectGentleAi(
       ? ["claude-code"]
       : [],
   );
-  const conservative = (version.status !== "absent" && (!versionSupported || !state))
-    || unknown.some((targetId) => implicatedUnknown.has(targetId));
+  const fileScoped = options.fileScopedGentleAiVersions ?? [];
+  // A file-scoped release admits a carrier group only when every carrier in it is declared at an
+  // admitted file; the global list and an explicit compatibility decision are unaffected.
+  const fileAdmitted = (group: readonly ResolvedCarrier[]) => version.status === "verified" && !compatibility
+    && state !== undefined && group.every(({ identity }) => {
+      const entry = fileScopedGentleAiVersion(fileScoped, version.version, options.home, identity.absolutePath);
+      return entry !== undefined && blockingInstalledAgents(entry, installed).length === 0;
+    });
+  const implicated = unknown.some((targetId) => implicatedUnknown.has(targetId));
+  const conservativeFor = (group: readonly ResolvedCarrier[]) => implicated
+    || (version.status !== "absent" && (!state || (!versionSupported && !fileAdmitted(group))));
   for (const group of [...groups.values()].sort(compareCarrierGroups)) {
     await inspectGentleAiCarrier(
       group,
       personaTargets,
       orphanedPersonaTargets,
-      conservative,
+      conservativeFor(group),
       claims,
       sources,
       diagnostics,
