@@ -10,6 +10,8 @@ import {
   type SecurityFinding,
   type SecuritySeverity,
 } from "../domain/security-findings";
+import { duplicateCounts, findDuplicates, type DuplicateCounts, type DuplicateGroup, type McpSource, type SectionSource, type SkillSource } from "../domain/duplicates";
+import { mcpServerDefinitions } from "../domain/mcp-servers";
 import { agentCost, entryCost, frontmatterEagerBytes, TOKEN_ESTIMATE, type AgentCost, type EntryCost } from "../domain/token-cost";
 import { buildLoadMap } from "./load-map";
 
@@ -37,6 +39,7 @@ export interface AuditAgent extends LoadMapAgent {
   ownership: Record<BlockOwner, number>;
   findingCounts: Record<SecuritySeverity, number>;
   cost: AgentCost;
+  duplicateCounts: DuplicateCounts;
 }
 
 export interface AuditResult {
@@ -46,6 +49,7 @@ export interface AuditResult {
   agents: AuditAgent[];
   entries: AuditEntry[];
   findings: AuditFinding[];
+  duplicates: DuplicateGroup[];
 }
 
 // ~/.claude.json also holds per-project history: it is not scanned as text, and its MCP
@@ -63,7 +67,9 @@ export function buildAudit(context: LoadContext, fs: AuditFs, options: { agents?
     return bytes ? { ...costed, blocks: attributeBlocks(bytes, { loadedBytes: entry.loadedBytes }) } : costed;
   });
   const claudeRoot = map.agents.find((agent) => agent.id === "claude-code")?.projectRoot;
-  const findings = collectFindings(map.entries, fs, context, claudeRoot ? [claudeRoot, context.cwd] : [context.cwd]);
+  const projectKeys = claudeRoot ? [claudeRoot, context.cwd] : [context.cwd];
+  const findings = collectFindings(map.entries, fs, context, projectKeys);
+  const duplicates = findDuplicates(duplicateSources(entries, fs, projectKeys), { homeDir: context.home });
   const agents = map.agents.map((agent) => {
     const ownership = Object.fromEntries(BLOCK_OWNERS.map((owner) => [owner, 0])) as Record<BlockOwner, number>;
     for (const entry of entries) {
@@ -73,9 +79,9 @@ export function buildAudit(context: LoadContext, fs: AuditFs, options: { agents?
     const findingCounts = Object.fromEntries(SECURITY_SEVERITIES.map((severity) => [severity, 0])) as Record<SecuritySeverity, number>;
     for (const finding of findings) if (finding.agent === agent.id) findingCounts[finding.severity]++;
     const cost = agentCost(entries.filter((entry) => entry.agent === agent.id).map((entry) => entry.cost), ownership);
-    return { ...agent, ownership, findingCounts, cost };
+    return { ...agent, ownership, findingCounts, cost, duplicateCounts: duplicateCounts(duplicates, agent.id) };
   });
-  return { schema: AUDIT_SCHEMA, rulesCheckedAt: map.rulesCheckedAt, tokenEstimate: TOKEN_ESTIMATE, agents, entries, findings };
+  return { schema: AUDIT_SCHEMA, rulesCheckedAt: map.rulesCheckedAt, tokenEstimate: TOKEN_ESTIMATE, agents, entries, findings, duplicates };
 }
 
 function collectFindings(entries: LoadMapEntry[], fs: AuditFs, context: LoadContext, projectKeys: string[]): AuditFinding[] {
@@ -102,6 +108,63 @@ function collectFindings(entries: LoadMapEntry[], fs: AuditFs, context: LoadCont
     add(structuralFindings(entry, config, text, context, { scanValues: sectionsOnly, projectKeys }));
   }
   return findings;
+}
+
+/** Loaded content only, one read per agent and physical file: a config file listed as both
+ * settings and mcp, or a file reached through a symlink, is one source. */
+function duplicateSources(entries: AuditEntry[], fs: AuditFs, projectKeys: string[]) {
+  const sections: SectionSource[] = [];
+  const skills: SkillSource[] = [];
+  const mcpServers: McpSource[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (entry.status !== "loaded" && entry.status !== "truncated") continue;
+    const identity = entry.resolvedPath ?? entry.path;
+    const located = { agent: entry.agent, path: entry.path, identity };
+    if (isAttributable(entry)) {
+      const bytes = fs.readBytes(entry.path);
+      if (bytes) sections.push({ ...located, bytes, loadedBytes: entry.loadedBytes, blocks: entry.blocks });
+    } else if (entry.artifactKind === "skill") {
+      const text = fs.readText(entry.path);
+      if (text !== null) skills.push({ ...located, text });
+    } else if (hasMcpServers(entry)) {
+      const key = `${entry.agent}\0${identity}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      mcpServers.push(...mcpSources(entry, located, fs, projectKeys));
+    }
+  }
+  return { sections, skills, mcpServers };
+}
+
+function hasMcpServers(entry: LoadMapEntry): boolean {
+  if (STRUCTURE_SKIPPED.has(entry.ruleId)) return false;
+  return entry.agent === "claude-code" ? entry.artifactKind === "mcp" : entry.artifactKind === "mcp" || entry.artifactKind === "settings";
+}
+
+function mcpSources(entry: LoadMapEntry, located: { agent: AgentId; path: string; identity: string }, fs: AuditFs, projectKeys: string[]): McpSource[] {
+  const text = fs.readText(entry.path);
+  if (text === null) return [];
+  let config: unknown;
+  try {
+    config = fs.parseConfig(text, entry.path.endsWith(".toml") ? "toml" : "json");
+  } catch {
+    return [];
+  }
+  return mcpServerDefinitions(entry.agent, config, projectKeys).map((server) => ({
+    ...located,
+    scope: server.local ? "project_local" : entry.scope,
+    name: server.name,
+    target: server.command && server.command.length > 0 ? `command\0${server.command.join("\0")}` : server.url === undefined ? undefined : `url\0${server.url}`,
+    line: uniqueLine(text, entry.agent === "codex" ? `mcp_servers.${server.name}` : JSON.stringify(server.name)),
+  }));
+}
+
+/** A line only when the needle occurs once: a name defined at two scopes of one file has no single line. */
+function uniqueLine(text: string, needle: string): number | undefined {
+  const index = text.indexOf(needle);
+  if (index < 0 || text.indexOf(needle, index + 1) >= 0) return undefined;
+  return text.slice(0, index).split("\n").length;
 }
 
 function structuralFindings(entry: LoadMapEntry, config: unknown, text: string, context: LoadContext, mcp: { scanValues: boolean; projectKeys: string[] }): SecurityFinding[] {

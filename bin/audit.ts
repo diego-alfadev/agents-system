@@ -5,7 +5,8 @@ import type { AgentId } from "../src/domain/load-rules";
 import type { OwnedBlock } from "../src/domain/block-ownership";
 import { LOAD_MAP_AGENTS } from "../src/application/load-map";
 import { buildAudit, type AuditEntry, type AuditAgent, type AuditFinding, type AuditResult } from "../src/application/audit";
-import { BYTES_PER_TOKEN } from "../src/domain/token-cost";
+import type { DuplicateGroup, SectionDuplicate } from "../src/domain/duplicates";
+import { BYTES_PER_TOKEN, estimateTokens } from "../src/domain/token-cost";
 import { createNodeLoadMapFs } from "../src/adapters/node-load-map-fs";
 
 export async function runAudit(args = process.argv.slice(3)): Promise<void> {
@@ -50,6 +51,14 @@ export function renderAudit(result: AuditResult): string {
     lines.push(...renderCost(agent.cost));
     lines.push(`  security: ${Object.entries(agent.findingCounts).map(([severity, count]) => `${severity} ${count}`).join(" · ")}`);
     for (const finding of result.findings) if (finding.agent === agent.id) lines.push(renderFinding(finding));
+    const counts = agent.duplicateCounts;
+    lines.push(`  duplicates (same agent): sections ${counts.sections} (≈${counts.repeatedTokens} tokens loaded twice) · MCP servers ${counts.mcpServers} · skills ${counts.skills}`);
+    lines.push(...renderDuplicates(result.duplicates.filter((group) => group.scope === "same-agent" && group.agents.includes(agent.id)), "    "));
+  }
+  const across = result.duplicates.filter((group) => group.scope === "across-agents");
+  if (across.length > 0) {
+    lines.push("", "across agents (copies in different files; each agent pays only for its own)");
+    lines.push(...renderDuplicates(across, "  "));
   }
   return lines.join("\n");
 }
@@ -60,6 +69,40 @@ function renderCost(cost: AuditAgent["cost"]): string[] {
     `  cost (estimate, ~${BYTES_PER_TOKEN} B/token): session start ${cost.sessionStartBytes} B ≈ ${cost.sessionStartTokens} tokens · skill/subagent bodies on use ${cost.onUseBytes} B ≈ ${cost.onUseTokens} tokens · MCP tool schemas not measured`,
     `  cost by owner (≈ tokens, instructions and rules only): ${owners}`,
   ];
+}
+
+/** Sections are summed per set of files: a copied profile otherwise prints one line per heading. */
+function renderDuplicates(groups: DuplicateGroup[], indent: string): string[] {
+  const lines: string[] = [];
+  const byFiles = new Map<string, SectionDuplicate[]>();
+  for (const group of groups) {
+    if (group.kind !== "section") continue;
+    const files = [...new Set(group.occurrences.map((item) => `${item.agent} ${item.path}`))].join(" · ");
+    byFiles.set(files, [...(byFiles.get(files) ?? []), group]);
+  }
+  for (const [files, sections] of byFiles) {
+    const repeated = sections.reduce((sum, section) => sum + (section.repeatedBytes ?? 0), 0);
+    const cost = repeated > 0 ? `, ${repeated} B ≈ ${estimateTokens(repeated)} tokens repeated` : "";
+    const headings = sections.slice(0, 3).map((section) => `"${section.heading ?? "(text before the first ## heading)"}"`).join(", ");
+    lines.push(`${indent}sections  ${sections.length} identical${cost}: ${files} — ${headings}${sections.length > 3 ? ", …" : ""}`);
+  }
+  for (const group of groups) {
+    // Across agents one file read by two agents is one copy, so count files, not occurrences.
+    const times = group.scope === "same-agent" ? `defined ${group.occurrences.length} times` : `in ${new Set(group.occurrences.map((item) => item.path)).size} files across agents`;
+    if (group.kind === "mcp-server") {
+      const where = group.occurrences.map((item) => `${group.scope === "across-agents" ? `${item.agent} ` : ""}${item.path}${item.line === undefined ? "" : `:${item.line}`} (${item.scope})`).join(" · ");
+      const what = group.rule === "same-name" ? `"${group.names[0]}" ${times}` : `same command or url under names ${group.names.map((name) => `"${name}"`).join(", ")}`;
+      lines.push(`${indent}mcp       ${what}: ${where}`);
+    } else if (group.kind === "skill") {
+      const what = group.rule === "same-name"
+        ? `"${group.names[0]}" ${times}`
+        : group.rule === "same-description"
+          ? `same description: ${group.names.map((name) => `"${name}"`).join(", ")}`
+          : `shared trigger ${(group.triggers ?? []).map((phrase) => `"${phrase}"`).join(", ")}: ${group.names.map((name) => `"${name}"`).join(", ")}`;
+      lines.push(`${indent}skill     ${what}: ${group.occurrences.map((item) => `${group.scope === "across-agents" ? `${item.agent} ` : ""}${item.path}`).join(" · ")}`);
+    }
+  }
+  return lines;
 }
 
 function renderFinding(finding: AuditFinding): string {
