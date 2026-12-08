@@ -140,6 +140,19 @@ test("audit reports security findings per agent without printing any secret valu
   expect(await snapshot(state.root)).toEqual(before);
 });
 
+test("audit prints an inert allow glob that embeds a secret with the secret redacted", async () => {
+  const state = await fixture();
+  await Bun.write(join(state.home, ".claude", "settings.json"), JSON.stringify({ permissions: { allow: [`*${LEAK}`] } }, null, 2));
+  const jsonRun = cli(state, ["--json"]);
+  const humanRun = cli(state, ["--agent", "claude-code"]);
+  expect(jsonRun.exitCode).toBe(0);
+  expect(humanRun.exitCode).toBe(0);
+  for (const run of [jsonRun, humanRun]) expect(run.stdout.toString() + run.stderr.toString()).not.toContain(LEAK);
+  const inert = JSON.parse(jsonRun.stdout.toString()).findings.filter((item: { code: string }) => item.code === "inert-allow-glob");
+  expect(inert).toEqual([expect.objectContaining({ agent: "claude-code", severity: "info", message: expect.stringContaining("*[REDACTED:github-token]") })]);
+  expect(humanRun.stdout.toString()).toContain("*[REDACTED:github-token]");
+});
+
 test("audit adds a token cost estimate and keeps the previous fields unchanged", async () => {
   const state = await fixture();
   await mkdir(join(state.home, ".claude", "skills", "demo"), { recursive: true });
