@@ -91,3 +91,51 @@ test("audit rejects an unknown agent", async () => {
   expect(result.exitCode).toBe(1);
   expect(result.stderr.toString()).toContain("Unknown agent");
 });
+
+const LEAK = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+async function securityFixture() {
+  const state = await fixture();
+  await Bun.write(join(state.home, ".claude", "settings.json"), JSON.stringify({
+    env: { GITHUB_TOKEN: LEAK },
+    permissions: { defaultMode: "bypassPermissions", allow: ["Bash"] },
+    hooks: { Stop: [{ hooks: [{ type: "command", command: `notify --token ${LEAK}` }] }] },
+  }, null, 2));
+  await Bun.write(join(state.home, ".claude.json"), JSON.stringify({ mcpServers: { gh: { command: "gh-mcp", env: { GITHUB_TOKEN: LEAK } } } }, null, 2));
+  await mkdir(join(state.home, ".codex"), { recursive: true });
+  await Bun.write(join(state.home, ".codex", "config.toml"), `approval_policy = "never"\nsandbox_mode = "danger-full-access"\n\n[mcp_servers.engram]\ncommand = "engram"\nenv = { ENGRAM_TOKEN = "${LEAK}" }\n`);
+  await mkdir(join(state.home, ".config", "opencode"), { recursive: true });
+  await Bun.write(join(state.home, ".config", "opencode", "opencode.json"), `{\n  // shell is open\n  "permission": { "bash": "allow" },\n}\n`);
+  await Bun.write(join(state.project, ".mcp.json"), "{ not json");
+  return state;
+}
+
+test("audit reports security findings per agent without printing any secret value", async () => {
+  const state = await securityFixture();
+  const before = await snapshot(state.root);
+  const jsonRun = cli(state, ["--json"]);
+  const humanRun = cli(state, []);
+  expect(jsonRun.exitCode).toBe(0);
+  expect(humanRun.exitCode).toBe(0);
+  for (const run of [jsonRun, humanRun]) expect(run.stdout.toString() + run.stderr.toString()).not.toContain(LEAK);
+
+  const audit = JSON.parse(jsonRun.stdout.toString());
+  const find = (agent: string, code: string) => audit.findings.filter((item: { agent: string; code: string }) => item.agent === agent && item.code === code);
+  const settings = join(state.home, ".claude", "settings.json");
+  expect(find("claude-code", "github-token")).toEqual(expect.arrayContaining([expect.objectContaining({ path: settings, line: 3, severity: "high", category: "secret" })]));
+  expect(find("claude-code", "bypass-default-mode")).toHaveLength(1);
+  expect(find("claude-code", "blanket-shell-allow")).toHaveLength(1);
+  expect(find("claude-code", "hook-command")).toHaveLength(1);
+  expect(find("claude-code", "mcp-literal-secret")).toEqual([expect.objectContaining({ path: join(state.home, ".claude.json") })]);
+  expect(find("claude-code", "unparseable")).toEqual([expect.objectContaining({ path: join(state.project, ".mcp.json"), category: "config" })]);
+  expect(find("codex", "full-access")).toHaveLength(1);
+  expect(find("codex", "github-token")).toEqual([expect.objectContaining({ line: 6 })]);
+  expect(find("codex", "mcp-server")).toHaveLength(1);
+  expect(find("opencode", "shell-without-prompt")).toHaveLength(1);
+  expect(audit.agents.find((agent: { id: string }) => agent.id === "codex").findingCounts).toEqual({ high: 2, warning: 0, info: 1 });
+
+  const human = humanRun.stdout.toString();
+  expect(human).toMatch(/security: high \d+ · warning \d+ · info \d+/);
+  expect(human).toContain(`${settings}:3`);
+  expect(await snapshot(state.root)).toEqual(before);
+});

@@ -1,19 +1,39 @@
 import { attributeBlocks, BLOCK_OWNERS, loadedBytesByOwner, type BlockOwner, type OwnedBlock } from "../domain/block-ownership";
 import type { AgentId, LoadContext, LoadMapAgent, LoadMapEntry, LoadMapFs } from "../domain/load-rules";
+import {
+  claudeMcpFindings,
+  claudeSettingsFindings,
+  codexConfigFindings,
+  findSecrets,
+  opencodeConfigFindings,
+  SECURITY_SEVERITIES,
+  type SecurityFinding,
+  type SecuritySeverity,
+} from "../domain/security-findings";
 import { buildLoadMap } from "./load-map";
 
 export const AUDIT_SCHEMA = "gentlesmith.audit/v1";
 
+export type ConfigFormat = "json" | "toml";
+
 export interface AuditFs extends LoadMapFs {
   readBytes(path: string): Uint8Array | null;
+  /** Throws when the text is not valid in the given format. JSON accepts comments and trailing commas. */
+  parseConfig(text: string, format: ConfigFormat): unknown;
 }
 
 export interface AuditEntry extends LoadMapEntry {
   blocks?: OwnedBlock[];
 }
 
+export interface AuditFinding extends SecurityFinding {
+  agent: AgentId;
+  path: string;
+}
+
 export interface AuditAgent extends LoadMapAgent {
   ownership: Record<BlockOwner, number>;
+  findingCounts: Record<SecuritySeverity, number>;
 }
 
 export interface AuditResult {
@@ -21,7 +41,12 @@ export interface AuditResult {
   rulesCheckedAt: string;
   agents: AuditAgent[];
   entries: AuditEntry[];
+  findings: AuditFinding[];
 }
+
+// ~/.claude.json also holds per-project history; only its MCP sections are inspected.
+const MCP_SECTIONS_ONLY = new Set(["claude-user-mcp"]);
+const STRUCTURE_SKIPPED = new Set(["codex-managed-requirements"]);
 
 export function buildAudit(context: LoadContext, fs: AuditFs, options: { agents?: AgentId[] } = {}): AuditResult {
   const map = buildLoadMap(context, fs, options);
@@ -30,15 +55,52 @@ export function buildAudit(context: LoadContext, fs: AuditFs, options: { agents?
     const bytes = fs.readBytes(entry.path);
     return bytes ? { ...entry, blocks: attributeBlocks(bytes, { loadedBytes: entry.loadedBytes }) } : entry;
   });
+  const findings = collectFindings(map.entries, fs, context);
   const agents = map.agents.map((agent) => {
     const ownership = Object.fromEntries(BLOCK_OWNERS.map((owner) => [owner, 0])) as Record<BlockOwner, number>;
     for (const entry of entries) {
       if (entry.agent !== agent.id || !entry.blocks) continue;
       for (const [owner, bytes] of Object.entries(loadedBytesByOwner(entry.blocks, entry.loadedBytes))) ownership[owner as BlockOwner] += bytes;
     }
-    return { ...agent, ownership };
+    const findingCounts = Object.fromEntries(SECURITY_SEVERITIES.map((severity) => [severity, 0])) as Record<SecuritySeverity, number>;
+    for (const finding of findings) if (finding.agent === agent.id) findingCounts[finding.severity]++;
+    return { ...agent, ownership, findingCounts };
   });
-  return { schema: AUDIT_SCHEMA, rulesCheckedAt: map.rulesCheckedAt, agents, entries };
+  return { schema: AUDIT_SCHEMA, rulesCheckedAt: map.rulesCheckedAt, agents, entries, findings };
+}
+
+function collectFindings(entries: LoadMapEntry[], fs: AuditFs, context: LoadContext): AuditFinding[] {
+  const findings: AuditFinding[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (entry.status !== "loaded" && entry.status !== "truncated") continue;
+    const key = `${entry.agent}\0${entry.path}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const text = fs.readText(entry.path);
+    if (text === null) continue;
+    const add = (items: SecurityFinding[]) => findings.push(...items.map((item) => ({ ...item, agent: entry.agent, path: entry.path })));
+    const sectionsOnly = MCP_SECTIONS_ONLY.has(entry.ruleId);
+    if (!sectionsOnly) add(findSecrets(text));
+    if ((entry.artifactKind !== "settings" && entry.artifactKind !== "mcp") || STRUCTURE_SKIPPED.has(entry.ruleId)) continue;
+    let config: unknown;
+    try {
+      config = fs.parseConfig(text, entry.path.endsWith(".toml") ? "toml" : "json");
+    } catch {
+      add([{ severity: "warning", category: "config", code: "unparseable", message: `${entry.artifactKind} file could not be parsed; its settings were not inspected` }]);
+      continue;
+    }
+    if (entry.agent === "claude-code") {
+      add(entry.artifactKind === "mcp"
+        ? claudeMcpFindings(config, text, { homeDir: context.home, cwd: context.cwd, scanValues: sectionsOnly })
+        : claudeSettingsFindings(config, text, { scope: entry.scope, homeDir: context.home }));
+    } else if (entry.agent === "codex") {
+      add(codexConfigFindings(config, text, { homeDir: context.home }));
+    } else {
+      add(opencodeConfigFindings(config, text, { homeDir: context.home }));
+    }
+  }
+  return findings;
 }
 
 function isAttributable(entry: LoadMapEntry): boolean {

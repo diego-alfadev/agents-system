@@ -33,5 +33,8 @@ export function createNodeLoadMapFs(): AuditFs {
         return null;
       }
     },
+    parseConfig(text, format) {
+      return format === "toml" ? Bun.TOML.parse(text) : Bun.JSONC.parse(text);
+    },
   };
 }

@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import type { AgentId } from "../src/domain/load-rules";
 import type { OwnedBlock } from "../src/domain/block-ownership";
 import { LOAD_MAP_AGENTS } from "../src/application/load-map";
-import { buildAudit, type AuditEntry, type AuditResult } from "../src/application/audit";
+import { buildAudit, type AuditEntry, type AuditFinding, type AuditResult } from "../src/application/audit";
 import { createNodeLoadMapFs } from "../src/adapters/node-load-map-fs";
 
 export async function runAudit(args = process.argv.slice(3)): Promise<void> {
@@ -46,8 +46,15 @@ export function renderAudit(result: AuditResult): string {
     for (const entry of shown) lines.push(...renderEntry(entry));
     lines.push(`  ${entries.length - shown.length} checked locations not present (use --json for the full map)`);
     lines.push(`  ownership (loaded bytes): ${Object.entries(agent.ownership).map(([owner, bytes]) => `${owner} ${bytes}`).join(" · ")}`);
+    lines.push(`  security: ${Object.entries(agent.findingCounts).map(([severity, count]) => `${severity} ${count}`).join(" · ")}`);
+    for (const finding of result.findings) if (finding.agent === agent.id) lines.push(renderFinding(finding));
   }
   return lines.join("\n");
+}
+
+function renderFinding(finding: AuditFinding): string {
+  const where = finding.line === undefined ? finding.path : `${finding.path}:${finding.line}`;
+  return `    ${finding.severity.padEnd(8)} ${finding.category.padEnd(10)} ${where}  ${finding.message}`;
 }
 
 function renderEntry(entry: AuditEntry): string[] {
