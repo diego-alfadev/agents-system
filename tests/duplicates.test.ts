@@ -206,6 +206,20 @@ describe("triggerPhrases", () => {
   });
 });
 
+describe("secrets glued to an identifier", () => {
+  test("are redacted in headings, server names, skill names and trigger phrases", () => {
+    const glued = `x_${LEAK}`;
+    const heading = `## deploy_${LEAK}\n\n${BODY}`;
+    const groups = findDuplicates({
+      sections: [file("codex", "/a.md", heading), file("codex", "/b.md", heading)],
+      mcpServers: [server("codex", "/a.toml", `srv_${LEAK}`, "u"), server("codex", "/b.toml", `srv_${LEAK}`, "v")],
+      skills: [skill("codex", "/a/SKILL.md", glued, `Trigger: rotate x_${LEAK} keys.`), skill("codex", "/b/SKILL.md", glued, `Trigger: rotate x_${LEAK} keys.`)],
+    }, { homeDir: HOME });
+    expect(groups.map((group) => `${group.kind}/${"rule" in group ? group.rule : "-"}`).sort()).toEqual(["mcp-server/same-name", "section/-", "skill/same-name"]);
+    expect(JSON.stringify(groups)).not.toContain(LEAK.slice(4));
+  });
+});
+
 describe("duplicateCounts", () => {
   test("counts same-agent groups by kind and the repeated cost for one agent", () => {
     const groups = findDuplicates({
