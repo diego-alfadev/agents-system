@@ -76,6 +76,19 @@ describe("claudeSettingsFindings", () => {
   test("ignores a settings value that is not an object", () => {
     expect(claudeSettingsFindings(["not", "settings"], "[]", { scope: "user", homeDir: HOME })).toEqual([]);
   });
+
+  test("redacts secrets placed in hook event, matcher and type names", () => {
+    const settings = { hooks: { [`Stop-${TOKEN}`]: [{ matcher: TOKEN, hooks: [{ type: TOKEN }] }] } };
+    const findings = claudeSettingsFindings(settings, json(settings), { scope: "user", homeDir: HOME });
+    expect(findings).toHaveLength(1);
+    expect(JSON.stringify(findings)).not.toContain(TOKEN);
+  });
+
+  test("tolerates wrong types without findings or throws", () => {
+    const settings = { permissions: { allow: "Bash" }, hooks: "notarray" };
+    expect(claudeSettingsFindings(settings, json(settings), { scope: "user", homeDir: HOME })).toEqual([]);
+    expect(codexConfigFindings({ notify: 5, mcp_servers: "x" }, "", { homeDir: HOME })).toEqual([]);
+  });
 });
 
 describe("claudeMcpFindings", () => {
@@ -108,6 +121,13 @@ describe("claudeMcpFindings", () => {
       'MCP server "local" env GITHUB_TOKEN holds a literal secret',
       'MCP server "remote" header Authorization holds a literal secret',
     ]);
+  });
+
+  test("redacts secrets placed in server names and env or header key names", () => {
+    const named = { mcpServers: { [`srv-${TOKEN}`]: { command: "c", env: { [`K-${TOKEN}`]: TOKEN } } } };
+    const findings = claudeMcpFindings(named, json(named), { homeDir: HOME, cwd: "/work/app", scanValues: true });
+    expect(findings.map((item) => item.code)).toEqual(["mcp-server", "mcp-literal-secret"]);
+    expect(JSON.stringify(findings)).not.toContain(TOKEN);
   });
 
   test("without value scanning, leaves secrets to the raw text scan", () => {
@@ -157,6 +177,7 @@ describe("opencodeConfigFindings", () => {
       expect(codes(opencodeConfigFindings({ permission }, "", { homeDir: HOME }))).toEqual([["warning", "shell-without-prompt"]]);
     }
     expect(opencodeConfigFindings({ permission: { bash: { "*": "ask", "git status *": "allow" } } }, "", { homeDir: HOME })).toEqual([]);
+    expect(opencodeConfigFindings({ permission: 5 }, "", { homeDir: HOME })).toEqual([]);
   });
 
   test("lists local and remote MCP servers from the v1 and v2 shapes", () => {
