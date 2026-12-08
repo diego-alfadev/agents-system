@@ -10,6 +10,7 @@ import {
   type SecurityFinding,
   type SecuritySeverity,
 } from "../domain/security-findings";
+import { agentCost, entryCost, frontmatterEagerBytes, TOKEN_ESTIMATE, type AgentCost, type EntryCost } from "../domain/token-cost";
 import { buildLoadMap } from "./load-map";
 
 export const AUDIT_SCHEMA = "gentlesmith.audit/v1";
@@ -24,6 +25,7 @@ export interface AuditFs extends LoadMapFs {
 
 export interface AuditEntry extends LoadMapEntry {
   blocks?: OwnedBlock[];
+  cost: EntryCost;
 }
 
 export interface AuditFinding extends SecurityFinding {
@@ -34,11 +36,13 @@ export interface AuditFinding extends SecurityFinding {
 export interface AuditAgent extends LoadMapAgent {
   ownership: Record<BlockOwner, number>;
   findingCounts: Record<SecuritySeverity, number>;
+  cost: AgentCost;
 }
 
 export interface AuditResult {
   schema: typeof AUDIT_SCHEMA;
   rulesCheckedAt: string;
+  tokenEstimate: typeof TOKEN_ESTIMATE;
   agents: AuditAgent[];
   entries: AuditEntry[];
   findings: AuditFinding[];
@@ -53,9 +57,10 @@ const STRUCTURE_SKIPPED = new Set(["codex-managed-requirements"]);
 export function buildAudit(context: LoadContext, fs: AuditFs, options: { agents?: AgentId[] } = {}): AuditResult {
   const map = buildLoadMap(context, fs, options);
   const entries: AuditEntry[] = map.entries.map((entry) => {
-    if (!isAttributable(entry)) return entry;
+    const costed = { ...entry, cost: entryCost(entry, metadataBytes(entry, fs)) };
+    if (!isAttributable(entry)) return costed;
     const bytes = fs.readBytes(entry.path);
-    return bytes ? { ...entry, blocks: attributeBlocks(bytes, { loadedBytes: entry.loadedBytes }) } : entry;
+    return bytes ? { ...costed, blocks: attributeBlocks(bytes, { loadedBytes: entry.loadedBytes }) } : costed;
   });
   const claudeRoot = map.agents.find((agent) => agent.id === "claude-code")?.projectRoot;
   const findings = collectFindings(map.entries, fs, context, claudeRoot ? [claudeRoot, context.cwd] : [context.cwd]);
@@ -67,9 +72,10 @@ export function buildAudit(context: LoadContext, fs: AuditFs, options: { agents?
     }
     const findingCounts = Object.fromEntries(SECURITY_SEVERITIES.map((severity) => [severity, 0])) as Record<SecuritySeverity, number>;
     for (const finding of findings) if (finding.agent === agent.id) findingCounts[finding.severity]++;
-    return { ...agent, ownership, findingCounts };
+    const cost = agentCost(entries.filter((entry) => entry.agent === agent.id).map((entry) => entry.cost), ownership);
+    return { ...agent, ownership, findingCounts, cost };
   });
-  return { schema: AUDIT_SCHEMA, rulesCheckedAt: map.rulesCheckedAt, agents, entries, findings };
+  return { schema: AUDIT_SCHEMA, rulesCheckedAt: map.rulesCheckedAt, tokenEstimate: TOKEN_ESTIMATE, agents, entries, findings };
 }
 
 function collectFindings(entries: LoadMapEntry[], fs: AuditFs, context: LoadContext, projectKeys: string[]): AuditFinding[] {
@@ -114,6 +120,12 @@ function structuralFindings(entry: LoadMapEntry, config: unknown, text: string, 
       throw new Error(`no security rules for agent ${String(unhandled)}`);
     }
   }
+}
+
+function metadataBytes(entry: LoadMapEntry, fs: AuditFs): number {
+  if (entry.status !== "loaded" || entry.loadTiming !== "metadata_eager_body_lazy") return 0;
+  const text = fs.readText(entry.path);
+  return text === null ? 0 : frontmatterEagerBytes(text);
 }
 
 function isAttributable(entry: LoadMapEntry): boolean {

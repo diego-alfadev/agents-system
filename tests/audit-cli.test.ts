@@ -139,3 +139,41 @@ test("audit reports security findings per agent without printing any secret valu
   expect(human).toContain(`${settings}:3`);
   expect(await snapshot(state.root)).toEqual(before);
 });
+
+test("audit adds a token cost estimate and keeps the previous fields unchanged", async () => {
+  const state = await fixture();
+  await mkdir(join(state.home, ".claude", "skills", "demo"), { recursive: true });
+  const skill = "---\nname: demo\ndescription: Does a demo\n---\n" + "b".repeat(500);
+  await Bun.write(join(state.home, ".claude", "skills", "demo", "SKILL.md"), skill);
+  await Bun.write(join(state.home, ".claude", "settings.json"), JSON.stringify({ permissions: { allow: ["Read"] } }));
+  const before = await snapshot(state.root);
+  const jsonRun = cli(state, ["--json"]);
+  const humanRun = cli(state, ["--agent", "claude-code"]);
+  expect(jsonRun.exitCode).toBe(0);
+  expect(humanRun.exitCode).toBe(0);
+  const audit = JSON.parse(jsonRun.stdout.toString());
+
+  expect(audit.tokenEstimate).toMatchObject({ kind: "approximation", bytesPerToken: 3.5 });
+  expect(audit.tokenEstimate.source).toStartWith("https://");
+  const at = (path: string) => audit.entries.find((entry: { agent: string; path: string }) => entry.agent === "claude-code" && entry.path === path);
+  const claudeMd = at(join(state.home, ".claude", "CLAUDE.md"));
+  expect(claudeMd.cost).toEqual({ basis: "full_file", sessionStartBytes: 10, sessionStartTokens: 3, onUseBytes: 0, onUseTokens: 0 });
+  const skillEntry = at(join(state.home, ".claude", "skills", "demo", "SKILL.md"));
+  expect(skillEntry.cost).toEqual({ basis: "name_description", sessionStartBytes: 4 + 11, sessionStartTokens: 5, onUseBytes: skill.length - 15, onUseTokens: Math.ceil((skill.length - 15) / 3.5) });
+  expect(at(join(state.home, ".claude", "settings.json")).cost.basis).toBe("not_prompt_text");
+
+  const claude = audit.agents.find((agent: { id: string }) => agent.id === "claude-code");
+  expect(claude.cost).toMatchObject({ sessionStartBytes: 99, sessionStartTokens: 29, onUseBytes: skill.length - 15, mcpToolSchemas: "not_measured" });
+  expect(claude.cost.byOwner["gentle-ai"]).toEqual({ bytes: 59, tokens: 17 });
+  expect(claudeMd).toMatchObject({ status: "loaded", artifactKind: "instructions", scope: "user", present: true, sizeBytes: 10 });
+  expect(claudeMd.blocks).toEqual([{ owner: "user", startByte: 0, bytes: 10, startLine: 1, endLine: 1 }]);
+  expect(claude.ownership).toMatchObject({ user: 25, "gentle-ai": 59 });
+  expect(Object.keys(claude.findingCounts)).toEqual(["high", "warning", "info"]);
+
+  const human = humanRun.stdout.toString();
+  expect(human).toContain("cost (estimate, ~3.5 B/token): session start 99 B ≈ 29 tokens");
+  expect(human).toContain("MCP tool schemas not measured");
+  expect(human).toContain("by owner (≈ tokens, instructions and rules only): user 8");
+  expect(human).not.toContain("b".repeat(50));
+  expect(await snapshot(state.root)).toEqual(before);
+});
