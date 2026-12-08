@@ -23,7 +23,8 @@ export interface RedactionResult {
 }
 
 const SAFE_SECRET_REFERENCE = /^(?:\$\{env:[A-Z_][A-Z0-9_]*\}|\$\{[A-Z_][A-Z0-9_]*\}|\$[A-Z_][A-Z0-9_]*|<redacted>|\*+)$/i;
-const INLINE_ASSIGNMENT = /\b[A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b["']?\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|([^\s,;"']+))/gi;
+const INLINE_ASSIGNMENT = /\b[A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b["']?\s*[:=]\s*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s,;]+))/gi;
+const QUOTES_ONLY = /^["']*$/;
 const LITERALS: Array<[SecretKind, RegExp]> = [
   ["openai-key", /\bsk-[A-Za-z0-9_-]{16,}/gi],
   ["github-token", /\bgh[pousr]_[A-Za-z0-9]{20,}/gi],
@@ -37,7 +38,7 @@ export function detectSecrets(text: string): SecretFinding[] {
   const findings: SecretFinding[] = [];
   for (const match of text.matchAll(INLINE_ASSIGNMENT)) {
     const value = match[1] ?? match[2] ?? match[3];
-    if (SAFE_SECRET_REFERENCE.test(value)) continue;
+    if ((match[3] !== undefined && QUOTES_ONLY.test(value)) || SAFE_SECRET_REFERENCE.test(value)) continue;
     const start = match.index! + match[0].lastIndexOf(value);
     findings.push(finding(text, "inline-assignment", start, start + value.length));
   }
