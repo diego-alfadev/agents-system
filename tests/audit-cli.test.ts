@@ -237,7 +237,7 @@ test("audit reports duplicates per agent and across agents without printing secr
   expect(Object.keys(claude.findingCounts)).toEqual(["high", "warning", "info"]);
 
   const human = humanRun.stdout.toString();
-  expect(human).toMatch(/duplicates \(same agent\): sections 1 \(≈\d+ tokens loaded twice\) · MCP servers 2 · skills \d+/);
+  expect(human).toMatch(/duplicates \(same agent\): sections 1 \(≈\d+ tokens repeated\) · MCP servers 2 · skills \d+/);
   expect(human).toContain("across agents");
   expect(human).toContain('shared trigger "reviewing pull requests"');
   expect(human).toMatch(/mcp\s+"mem" in 2 files across agents: claude-code \S+\.claude\.json:\d+ \(user\) · codex \S+config\.toml:1 \(user\)/);

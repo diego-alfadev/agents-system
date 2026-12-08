@@ -137,6 +137,8 @@ function duplicateSources(entries: AuditEntry[], fs: AuditFs, projectKeys: strin
   return { sections, skills, mcpServers };
 }
 
+// Claude Code keeps MCP servers in ~/.claude.json and .mcp.json (mcp entries) and never in
+// settings.json; Codex and OpenCode define them inside their main config (settings entries).
 function hasMcpServers(entry: LoadMapEntry): boolean {
   if (STRUCTURE_SKIPPED.has(entry.ruleId)) return false;
   return entry.agent === "claude-code" ? entry.artifactKind === "mcp" : entry.artifactKind === "mcp" || entry.artifactKind === "settings";

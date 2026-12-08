@@ -157,7 +157,10 @@ function group<T>(items: Keyed<T>[], keyOf: (item: T) => string | undefined, acr
   for (const keyed of items) {
     const key = keyOf(keyed.item);
     if (key === undefined) continue;
-    byKey.set(key, [...(byKey.get(key) ?? []), keyed]);
+    const members = byKey.get(key) ?? [];
+    // One agent reaching one site through two paths (a symlink) loads it once.
+    if (members.some((member) => member.agent === keyed.agent && member.site === keyed.site)) continue;
+    byKey.set(key, [...members, keyed]);
   }
   const groups: Array<{ scope: DuplicateScope; members: Keyed<T>[] }> = [];
   for (const members of byKey.values()) {

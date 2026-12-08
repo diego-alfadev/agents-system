@@ -72,6 +72,16 @@ describe("repeated sections", () => {
     expect(groups).toEqual([]);
   });
 
+  test("one file reached twice by an agent counts once in occurrences and repeated bytes", () => {
+    const groups = findDuplicates({ ...none, sections: [
+      file("claude-code", "/a.md", SECTION, { identity: "/real.md" }),
+      file("claude-code", "/b.md", SECTION, { identity: "/real.md" }),
+      file("claude-code", "/c.md", SECTION),
+    ] }, { homeDir: HOME });
+    expect(groups).toEqual([expect.objectContaining({ repeatedBytes: SECTION.length })]);
+    expect(groups[0].occurrences.map((item) => item.path)).toEqual(["/a.md", "/c.md"]);
+  });
+
   test("copies in different files of different agents are reported across agents, without a token charge", () => {
     const groups = findDuplicates({ ...none, sections: [file("claude-code", "/h/.claude/CLAUDE.md", SECTION), file("codex", "/h/.codex/AGENTS.md", SECTION)] }, { homeDir: HOME });
     expect(groups).toEqual([expect.objectContaining({ kind: "section", scope: "across-agents", agents: ["claude-code", "codex"] })]);

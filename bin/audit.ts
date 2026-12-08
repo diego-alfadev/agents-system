@@ -52,7 +52,7 @@ export function renderAudit(result: AuditResult): string {
     lines.push(`  security: ${Object.entries(agent.findingCounts).map(([severity, count]) => `${severity} ${count}`).join(" · ")}`);
     for (const finding of result.findings) if (finding.agent === agent.id) lines.push(renderFinding(finding));
     const counts = agent.duplicateCounts;
-    lines.push(`  duplicates (same agent): sections ${counts.sections} (≈${counts.repeatedTokens} tokens loaded twice) · MCP servers ${counts.mcpServers} · skills ${counts.skills}`);
+    lines.push(`  duplicates (same agent): sections ${counts.sections} (≈${counts.repeatedTokens} tokens repeated) · MCP servers ${counts.mcpServers} · skills ${counts.skills}`);
     lines.push(...renderDuplicates(result.duplicates.filter((group) => group.scope === "same-agent" && group.agents.includes(agent.id)), "    "));
   }
   const across = result.duplicates.filter((group) => group.scope === "across-agents");
@@ -87,13 +87,14 @@ function renderDuplicates(groups: DuplicateGroup[], indent: string): string[] {
     lines.push(`${indent}sections  ${sections.length} identical${cost}: ${files} — ${headings}${sections.length > 3 ? ", …" : ""}`);
   }
   for (const group of groups) {
+    if (group.kind === "section") continue;
     // Across agents one file read by two agents is one copy, so count files, not occurrences.
     const times = group.scope === "same-agent" ? `defined ${group.occurrences.length} times` : `in ${new Set(group.occurrences.map((item) => item.path)).size} files across agents`;
     if (group.kind === "mcp-server") {
       const where = group.occurrences.map((item) => `${group.scope === "across-agents" ? `${item.agent} ` : ""}${item.path}${item.line === undefined ? "" : `:${item.line}`} (${item.scope})`).join(" · ");
       const what = group.rule === "same-name" ? `"${group.names[0]}" ${times}` : `same command or url under names ${group.names.map((name) => `"${name}"`).join(", ")}`;
       lines.push(`${indent}mcp       ${what}: ${where}`);
-    } else if (group.kind === "skill") {
+    } else {
       const what = group.rule === "same-name"
         ? `"${group.names[0]}" ${times}`
         : group.rule === "same-description"
