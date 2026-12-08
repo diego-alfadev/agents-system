@@ -24,6 +24,7 @@ export interface RedactionResult {
 
 const SAFE_SECRET_REFERENCE = /^(?:\$\{env:[A-Z_][A-Z0-9_]*\}|\$\{[A-Z_][A-Z0-9_]*\}|\$[A-Z_][A-Z0-9_]*|<redacted>|\*+)$/i;
 const INLINE_ASSIGNMENT = /\b[A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b["']?\s*[:=]\s*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s,;]+))/gi;
+// An empty quoted value fails both quoted alternatives and falls through to the unquoted one as a bare quote pair.
 const QUOTES_ONLY = /^["']*$/;
 const LITERALS: Array<[SecretKind, RegExp]> = [
   ["openai-key", /\bsk-[A-Za-z0-9_-]{16,}/gi],

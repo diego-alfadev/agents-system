@@ -84,6 +84,13 @@ describe("claudeSettingsFindings", () => {
     expect(JSON.stringify(findings)).not.toContain(TOKEN);
   });
 
+  test("redacts a secret inside an inert allow glob", () => {
+    const settings = { permissions: { allow: [`*${TOKEN}`] } };
+    const findings = claudeSettingsFindings(settings, json(settings), { scope: "user", homeDir: HOME });
+    expect(codes(findings)).toEqual([["info", "inert-allow-glob"]]);
+    expect(JSON.stringify(findings)).not.toContain(TOKEN);
+  });
+
   test("tolerates wrong types without findings or throws", () => {
     const settings = { permissions: { allow: "Bash" }, hooks: "notarray" };
     expect(claudeSettingsFindings(settings, json(settings), { scope: "user", homeDir: HOME })).toEqual([]);

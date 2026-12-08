@@ -44,8 +44,10 @@ export interface AuditResult {
   findings: AuditFinding[];
 }
 
-// ~/.claude.json also holds per-project history; only its MCP sections are inspected.
+// ~/.claude.json also holds per-project history: it is not scanned as text, and its MCP
+// env and header values are scanned one by one instead.
 const MCP_SECTIONS_ONLY = new Set(["claude-user-mcp"]);
+// requirements.toml constrains config.toml with its own schema; its keys mean allowed values, not settings.
 const STRUCTURE_SKIPPED = new Set(["codex-managed-requirements"]);
 
 export function buildAudit(context: LoadContext, fs: AuditFs, options: { agents?: AgentId[] } = {}): AuditResult {
@@ -90,17 +92,27 @@ function collectFindings(entries: LoadMapEntry[], fs: AuditFs, context: LoadCont
       add([{ severity: "warning", category: "config", code: "unparseable", message: `${entry.artifactKind} file could not be parsed; its settings were not inspected` }]);
       continue;
     }
-    if (entry.agent === "claude-code") {
-      add(entry.artifactKind === "mcp"
-        ? claudeMcpFindings(config, text, { homeDir: context.home, cwd: context.cwd, scanValues: sectionsOnly })
-        : claudeSettingsFindings(config, text, { scope: entry.scope, homeDir: context.home }));
-    } else if (entry.agent === "codex") {
-      add(codexConfigFindings(config, text, { homeDir: context.home }));
-    } else {
-      add(opencodeConfigFindings(config, text, { homeDir: context.home }));
-    }
+    add(structuralFindings(entry, config, text, context, sectionsOnly));
   }
   return findings;
+}
+
+function structuralFindings(entry: LoadMapEntry, config: unknown, text: string, context: LoadContext, scanValues: boolean): SecurityFinding[] {
+  const agent: AgentId = entry.agent;
+  switch (agent) {
+    case "claude-code":
+      return entry.artifactKind === "mcp"
+        ? claudeMcpFindings(config, text, { homeDir: context.home, cwd: context.cwd, scanValues })
+        : claudeSettingsFindings(config, text, { scope: entry.scope, homeDir: context.home });
+    case "codex":
+      return codexConfigFindings(config, text, { homeDir: context.home });
+    case "opencode":
+      return opencodeConfigFindings(config, text, { homeDir: context.home });
+    default: {
+      const unhandled: never = agent;
+      throw new Error(`no security rules for agent ${String(unhandled)}`);
+    }
+  }
 }
 
 function isAttributable(entry: LoadMapEntry): boolean {

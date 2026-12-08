@@ -66,18 +66,18 @@ export function claudeSettingsFindings(settings: unknown, text: string, context:
   for (const rule of Array.isArray(permissions.allow) ? permissions.allow : []) {
     if (typeof rule !== "string") continue;
     const finding = classifyClaudeAllow(rule);
-    if (finding) findings.push({ ...finding, line: lineOf(text, JSON.stringify(rule)) });
+    if (finding) findings.push({ ...finding, message: redactForDisplay(finding.message, context.homeDir), line: lineOf(text, JSON.stringify(rule)) });
   }
   if (isRecord(settings.hooks)) {
     for (const [event, groups] of Object.entries(settings.hooks)) {
       for (const group of Array.isArray(groups) ? groups : []) {
         if (!isRecord(group)) continue;
-        const where = displayCommand(typeof group.matcher === "string" && group.matcher ? `${event} [${group.matcher}]` : event, context.homeDir);
+        const where = redactForDisplay(typeof group.matcher === "string" && group.matcher ? `${event} [${group.matcher}]` : event, context.homeDir);
         for (const hook of Array.isArray(group.hooks) ? group.hooks : []) {
           if (!isRecord(hook)) continue;
           const message = hook.type === "command" && typeof hook.command === "string"
-            ? `hook ${where} runs: ${displayCommand(hook.command, context.homeDir)}`
-            : `hook ${where} (${displayCommand(String(hook.type ?? "unknown type"), context.homeDir)})`;
+            ? `hook ${where} runs: ${redactForDisplay(hook.command, context.homeDir)}`
+            : `hook ${where} (${redactForDisplay(String(hook.type ?? "unknown type"), context.homeDir)})`;
           findings.push({ severity: "info", category: "hook", code: "hook-command", line: lineOf(text, `"${event}"`), message, basis: CLAUDE_HOOKS });
         }
       }
@@ -123,7 +123,7 @@ export function claudeMcpFindings(config: unknown, text: string, context: { home
     for (const [label, values] of [["env", env], ["header", headers]] as const) {
       for (const [key, value] of Object.entries(values)) {
         if (typeof value !== "string" || ENV_REFERENCE.test(value) || detectSecrets(`${key}="${value}"`).length === 0) continue;
-        const shown = displayCommand(`MCP server "${name}" ${label} ${key}`, context.homeDir);
+        const shown = redactForDisplay(`MCP server "${name}" ${label} ${key}`, context.homeDir);
         findings.push({ severity: "high", category: "secret", code: "mcp-literal-secret", line: lineOf(text, `"${name}"`), message: `${shown} holds a literal secret`, basis: CLAUDE_MCP });
       }
     }
@@ -145,7 +145,7 @@ export function codexConfigFindings(config: unknown, text: string, context: { ho
   }
   const notify = stringList(config.notify);
   if (notify.length > 0) {
-    findings.push({ severity: "info", category: "hook", code: "notify-command", line: lineOf(text, "notify"), message: `notify runs: ${displayCommand(notify.join(" "), context.homeDir)}`, basis: CODEX_CONFIG });
+    findings.push({ severity: "info", category: "hook", code: "notify-command", line: lineOf(text, "notify"), message: `notify runs: ${redactForDisplay(notify.join(" "), context.homeDir)}`, basis: CODEX_CONFIG });
   }
   for (const [name, server] of Object.entries(isRecord(config.mcp_servers) ? config.mcp_servers : {})) {
     if (!isRecord(server) || server.enabled === false) continue;
@@ -158,7 +158,7 @@ export function codexConfigFindings(config: unknown, text: string, context: { ho
   }
   const shellEnv = isRecord(config.shell_environment_policy) && isRecord(config.shell_environment_policy.set) ? Object.keys(config.shell_environment_policy.set) : [];
   if (shellEnv.length > 0) {
-    findings.push({ severity: "info", category: "config", code: "shell-env-set", line: lineOf(text, "shell_environment_policy"), message: `shell commands get these variables set: ${displayCommand(shellEnv.join(", "), context.homeDir)}`, basis: CODEX_CONFIG });
+    findings.push({ severity: "info", category: "config", code: "shell-env-set", line: lineOf(text, "shell_environment_policy"), message: `shell commands get these variables set: ${redactForDisplay(shellEnv.join(", "), context.homeDir)}`, basis: CODEX_CONFIG });
   }
   return findings;
 }
@@ -190,17 +190,17 @@ export function opencodeConfigFindings(config: unknown, text: string, context: {
 }
 
 function mcpServerFinding(name: string, server: { command?: string[]; url?: string; env: string[]; headers: string[] }, line: number | undefined, basis: string, homeDir: string): SecurityFinding {
-  const keys = (label: string, list: string[]) => list.length > 0 ? ` (${label}: ${displayCommand(list.join(", "), homeDir)})` : "";
-  const shownName = displayCommand(name, homeDir);
+  const keys = (label: string, list: string[]) => list.length > 0 ? ` (${label}: ${redactForDisplay(list.join(", "), homeDir)})` : "";
+  const shownName = redactForDisplay(name, homeDir);
   const message = server.command && server.command.length > 0
-    ? `MCP server "${shownName}" runs: ${displayCommand(server.command.join(" "), homeDir)}${keys("env", server.env)}`
+    ? `MCP server "${shownName}" runs: ${redactForDisplay(server.command.join(" "), homeDir)}${keys("env", server.env)}`
     : server.url
-      ? `MCP server "${shownName}" connects to ${displayCommand(server.url, homeDir)}${keys("headers", server.headers)}`
+      ? `MCP server "${shownName}" connects to ${redactForDisplay(server.url, homeDir)}${keys("headers", server.headers)}`
       : `MCP server "${shownName}" has no command or url`;
   return { severity: "info", category: "mcp", code: "mcp-server", line, message, basis };
 }
 
-function displayCommand(command: string, homeDir: string): string {
+function redactForDisplay(command: string, homeDir: string): string {
   const shown = redactSecrets(command, { homeDir }).text.replace(/\s+/g, " ").trim();
   return shown.length > MAX_COMMAND ? `${shown.slice(0, MAX_COMMAND - 1)}…` : shown;
 }
