@@ -103,11 +103,14 @@ function classifyClaudeAllow(rule: string): Omit<SecurityFinding, "line"> | unde
   return undefined;
 }
 
-export function claudeMcpFindings(config: unknown, text: string, context: { homeDir: string; cwd: string; scanValues: boolean }): SecurityFinding[] {
+/** projectKeys are the paths a local-scope entry in ~/.claude.json may be keyed by, outermost first. */
+export function claudeMcpFindings(config: unknown, text: string, context: { homeDir: string; projectKeys: string[]; scanValues: boolean }): SecurityFinding[] {
   if (!isRecord(config)) return [];
   const servers = { ...(isRecord(config.mcpServers) ? config.mcpServers : {}) };
-  const project = isRecord(config.projects) ? config.projects[context.cwd] : undefined;
-  if (isRecord(project) && isRecord(project.mcpServers)) Object.assign(servers, project.mcpServers);
+  for (const key of new Set(context.projectKeys)) {
+    const project = isRecord(config.projects) ? config.projects[key] : undefined;
+    if (isRecord(project) && isRecord(project.mcpServers)) Object.assign(servers, project.mcpServers);
+  }
   const findings: SecurityFinding[] = [];
   for (const [name, server] of Object.entries(servers)) {
     if (!isRecord(server)) continue;

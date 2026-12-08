@@ -57,7 +57,8 @@ export function buildAudit(context: LoadContext, fs: AuditFs, options: { agents?
     const bytes = fs.readBytes(entry.path);
     return bytes ? { ...entry, blocks: attributeBlocks(bytes, { loadedBytes: entry.loadedBytes }) } : entry;
   });
-  const findings = collectFindings(map.entries, fs, context);
+  const claudeRoot = map.agents.find((agent) => agent.id === "claude-code")?.projectRoot;
+  const findings = collectFindings(map.entries, fs, context, claudeRoot ? [claudeRoot, context.cwd] : [context.cwd]);
   const agents = map.agents.map((agent) => {
     const ownership = Object.fromEntries(BLOCK_OWNERS.map((owner) => [owner, 0])) as Record<BlockOwner, number>;
     for (const entry of entries) {
@@ -71,7 +72,7 @@ export function buildAudit(context: LoadContext, fs: AuditFs, options: { agents?
   return { schema: AUDIT_SCHEMA, rulesCheckedAt: map.rulesCheckedAt, agents, entries, findings };
 }
 
-function collectFindings(entries: LoadMapEntry[], fs: AuditFs, context: LoadContext): AuditFinding[] {
+function collectFindings(entries: LoadMapEntry[], fs: AuditFs, context: LoadContext, projectKeys: string[]): AuditFinding[] {
   const findings: AuditFinding[] = [];
   const seen = new Set<string>();
   for (const entry of entries) {
@@ -92,17 +93,17 @@ function collectFindings(entries: LoadMapEntry[], fs: AuditFs, context: LoadCont
       add([{ severity: "warning", category: "config", code: "unparseable", message: `${entry.artifactKind} file could not be parsed; its settings were not inspected` }]);
       continue;
     }
-    add(structuralFindings(entry, config, text, context, sectionsOnly));
+    add(structuralFindings(entry, config, text, context, { scanValues: sectionsOnly, projectKeys }));
   }
   return findings;
 }
 
-function structuralFindings(entry: LoadMapEntry, config: unknown, text: string, context: LoadContext, scanValues: boolean): SecurityFinding[] {
+function structuralFindings(entry: LoadMapEntry, config: unknown, text: string, context: LoadContext, mcp: { scanValues: boolean; projectKeys: string[] }): SecurityFinding[] {
   const agent: AgentId = entry.agent;
   switch (agent) {
     case "claude-code":
       return entry.artifactKind === "mcp"
-        ? claudeMcpFindings(config, text, { homeDir: context.home, cwd: context.cwd, scanValues })
+        ? claudeMcpFindings(config, text, { homeDir: context.home, ...mcp })
         : claudeSettingsFindings(config, text, { scope: entry.scope, homeDir: context.home });
     case "codex":
       return codexConfigFindings(config, text, { homeDir: context.home });
