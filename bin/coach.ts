@@ -469,6 +469,8 @@ async function runAssessmentCommand(args: string[]): Promise<void> {
   const bundle = await writeAssessmentBundle(outDir, result);
 
   console.log(`✓ Assessment proposal completed · ${formatGenerationMetrics(result.proposal.metrics)}`);
+  const redactions = formatRedactions(result.proposal.redactions);
+  if (redactions) console.log(`  ${redactions}`);
   if (result.validationWarnings.length > 0) {
     console.log(`  ${result.validationWarnings.length} deterministic validation warning(s) require review.`);
   }
@@ -628,6 +630,15 @@ function formatDuration(durationMs: number): string {
   return durationMs < 1000 ? `${durationMs}ms` : `${(durationMs / 1000).toFixed(1)}s`;
 }
 
+function formatRedactions(redactions: AgentProposal["redactions"]): string | undefined {
+  if (!redactions) return undefined;
+  const kinds = Object.entries(redactions.secrets);
+  const secrets = kinds.reduce((sum, [, count]) => sum + (count ?? 0), 0);
+  const detail = secrets > 0 ? ` (${kinds.map(([kind, count]) => `${kind} ${count}`).join(", ")})` : "";
+  const paths = `${redactions.homePaths} home path${redactions.homePaths === 1 ? "" : "s"}`;
+  return `Redacted before sending to the engine: ${secrets} secret value${secrets === 1 ? "" : "s"}${detail} · ${paths}`;
+}
+
 function formatGenerationMetrics(metrics: AgentProposal["metrics"]): string {
   return [
     formatDuration(metrics.durationMs),
@@ -649,8 +660,9 @@ export function renderCleanupResult(
     result.proposal.content,
     "",
     `Generation: ${formatGenerationMetrics(result.proposal.metrics)}`,
+    formatRedactions(result.proposal.redactions),
     "Gentlesmith did not apply any changes. Review the proposal before running a command.",
-  ].join("\n");
+  ].filter((line) => line !== undefined).join("\n");
 }
 
 export function renderEngineList(): string {

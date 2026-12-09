@@ -6,7 +6,7 @@ Cross-platform setup guide for **macOS / Linux / Windows**.
 
 | Tool | macOS/Linux | Windows |
 |------|-------------|---------|
-| Bun | `curl -fsSL https://bun.sh/install | bash` | `powershell -c "irm bun.sh/install.ps1 | iex"` |
+| Bun 1.3.6+ | `curl -fsSL https://bun.sh/install | bash` | `powershell -c "irm bun.sh/install.ps1 | iex"` |
 | Git | `brew install git` / apt/dnf | Download from git-scm.com |
 | Node.js (optional) | `fnm install --lts` | `fnm install --lts` (via fnm-windows) |
 

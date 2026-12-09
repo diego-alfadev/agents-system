@@ -102,6 +102,10 @@ describe("coach assessment CLI", () => {
       expect(result.stdout.toString()).toContain("Assessment proposal completed");
       expect(result.stdout.toString()).toContain("quality recommended · strong review required");
       expect(result.stdout.toString()).toContain("125 tokens");
+      expect(result.stdout.toString()).toMatch(/Redacted before sending to the engine: 0 secret values · [1-9]\d* home paths?\n/);
+      const run = JSON.parse(await readFile(join(outDir, "run-metadata.json"), "utf8"));
+      expect(run.redactions.secrets).toEqual({});
+      expect(run.redactions.homePaths).toBeGreaterThan(0);
       expect(await readFile(join(outDir, "agent-proposal.md"), "utf8")).toContain("Keep the portable core small.");
       expect(await readFile(sourcePath, "utf8")).toBe(source);
       const context = JSON.parse(await readFile(join(outDir, "assessment-context.json"), "utf8"));
