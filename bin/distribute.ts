@@ -756,6 +756,10 @@ Primary:
                                 interactively review/apply one target; optional exact undo
                                 requires an interactive terminal (exits 1 otherwise)
   gentlesmith scan               detect importable agent instruction sources
+  gentlesmith audit [--agent <id>] [--json]
+                                read-only: what each agent loads, from where, in what order,
+                                who owns each block, estimated token cost, security findings
+                                and duplicates; secret values print as [REDACTED:<kind>]
   gentlesmith coach cleanup      plan source/capability cleanup from scan
   gentlesmith coach cleanup --engines         list supported local engines
   gentlesmith coach assess       compare user intent against detected harness state
@@ -896,6 +900,11 @@ async function main() {
   if (command === "scan") {
     const { runScan } = await import("./scan");
     await runScan(rest);
+    return;
+  }
+  if (command === "audit") {
+    const { runAudit } = await import("./audit");
+    await runAudit(rest);
     return;
   }
   if (command === "coach") {
