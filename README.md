@@ -215,6 +215,7 @@ Primary:
 | `gentlesmith forge --from-agents <file>` | Modularize existing personal/system agent instructions into Profile v1 |
 | `gentlesmith export --profile <profile>` | Review/share a profile package; add `--public` to enforce public portability |
 | `gentlesmith status [--json]` | Observe current bound desired profile versus live own-region bytes; no writes |
+| `gentlesmith audit [--agent <id>] [--json]` | Read-only: what each agent loads, who owns each block, what it costs, what is unsafe or duplicated |
 | `gentlesmith v1 preview --profile <manifest> --target <target> --json` | Read-only preview with an exact apply hash |
 | `gentlesmith v1 apply --profile <manifest> --target <target> --preview-hash <hash> --apply` | Apply only the reviewed Profile v1 plan |
 
@@ -228,6 +229,30 @@ Advanced:
 | `gentlesmith preset ...` | Apply fragment bundles |
 | `gentlesmith skills ...` | Discover/list/reference/install skills explicitly |
 | `gentlesmith update` | Update a git-clone install |
+
+## Audit
+
+`gentlesmith audit` shows where each agent's harness stands (Claude Code, Codex and OpenCode). It writes nothing.
+
+| Section | What it reports |
+|---|---|
+| Load map | Every file each agent loads, from where and in what order: user and project scopes, imports, rules, skills and subagents (name and description at session start, body on use), settings and MCP configs. Absent and skipped locations carry their reason; files cut by Codex's combined 32 KiB cap show how many bytes were kept. |
+| Ownership | Each loaded instructions or rule file split into blocks by owner: `gentlesmith`, `gentle-ai`, `synaptic`, `user` (unmarked text) or `unknown` (unrecognized or broken markers). |
+| Cost | Estimated tokens at session start and on use, per file and per owner, at about 3.5 bytes per token. Current Claude models produce more tokens per byte, so the estimate runs low there. MCP tool schemas are not measured. |
+| Security | Secrets with line numbers, broad permissions, hook commands, MCP commands and environment, and configs that cannot be parsed. Each finding cites the documentation it is based on. |
+| Duplicates | Identical sections, MCP servers defined twice, and skills sharing a name, description or explicit trigger phrase. Within one agent the copies are paid twice; across agents they are informational. |
+
+```bash
+gentlesmith audit                       # every agent, human-readable
+gentlesmith audit --agent codex         # one agent: claude-code, codex or opencode
+gentlesmith audit --json                # schema gentlesmith.audit/v1: agents, entries, findings, duplicates, tokenEstimate
+```
+
+Unknown options and agents exit 1. A config that cannot be parsed is reported as a finding; the audit still exits 0.
+
+Secret values never print. Every displayed string, paths and marker ids included, has them replaced with `[REDACTED:<kind>]`. Detection covers known token shapes (`sk-`, `gh*_`, `AKIA`, private keys, bearer tokens, credentials in URLs) and `KEY=value` assignments to secret-named keys; other shapes are not recognized.
+
+Not evaluated yet: Codex hooks, OpenCode per-agent permission overrides and the `permissions` array, and Claude Code's `deny`/`ask` rules, per-project `allowedTools` and managed settings.
 
 ## Installed targets
 
