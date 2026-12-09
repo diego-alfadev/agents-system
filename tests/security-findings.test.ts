@@ -84,6 +84,13 @@ describe("claudeSettingsFindings", () => {
     expect(JSON.stringify(findings)).not.toContain(TOKEN);
   });
 
+  test("redacts a secret inside an inert allow glob", () => {
+    const settings = { permissions: { allow: [`*${TOKEN}`] } };
+    const findings = claudeSettingsFindings(settings, json(settings), { scope: "user", homeDir: HOME });
+    expect(codes(findings)).toEqual([["info", "inert-allow-glob"]]);
+    expect(JSON.stringify(findings)).not.toContain(TOKEN);
+  });
+
   test("tolerates wrong types without findings or throws", () => {
     const settings = { permissions: { allow: "Bash" }, hooks: "notarray" };
     expect(claudeSettingsFindings(settings, json(settings), { scope: "user", homeDir: HOME })).toEqual([]);
@@ -104,7 +111,7 @@ describe("claudeMcpFindings", () => {
   };
 
   test("lists servers for the file and the current project, naming env and header keys only", () => {
-    const findings = claudeMcpFindings(config, json(config), { homeDir: HOME, cwd: "/work/app", scanValues: true });
+    const findings = claudeMcpFindings(config, json(config), { homeDir: HOME, projectKeys: ["/work/app"], scanValues: true });
     const out = JSON.stringify(findings);
     expect(findings.filter((item) => item.code === "mcp-server").map((item) => item.message.split('"')[1])).toEqual(["local", "remote", "scoped"]);
     expect(out).toContain("GITHUB_TOKEN");
@@ -116,7 +123,7 @@ describe("claudeMcpFindings", () => {
   });
 
   test("with value scanning, reports literal secrets in env and headers but not references", () => {
-    const findings = claudeMcpFindings(config, json(config), { homeDir: HOME, cwd: "/work/app", scanValues: true });
+    const findings = claudeMcpFindings(config, json(config), { homeDir: HOME, projectKeys: ["/work/app"], scanValues: true });
     expect(findings.filter((item) => item.code === "mcp-literal-secret").map((item) => item.message)).toEqual([
       'MCP server "local" env GITHUB_TOKEN holds a literal secret',
       'MCP server "remote" header Authorization holds a literal secret',
@@ -125,13 +132,18 @@ describe("claudeMcpFindings", () => {
 
   test("redacts secrets placed in server names and env or header key names", () => {
     const named = { mcpServers: { [`srv-${TOKEN}`]: { command: "c", env: { [`K-${TOKEN}`]: TOKEN } } } };
-    const findings = claudeMcpFindings(named, json(named), { homeDir: HOME, cwd: "/work/app", scanValues: true });
+    const findings = claudeMcpFindings(named, json(named), { homeDir: HOME, projectKeys: ["/work/app"], scanValues: true });
     expect(findings.map((item) => item.code)).toEqual(["mcp-server", "mcp-literal-secret"]);
     expect(JSON.stringify(findings)).not.toContain(TOKEN);
   });
 
+  test("finds project servers keyed by the project root when run from a subdirectory", () => {
+    const findings = claudeMcpFindings(config, json(config), { homeDir: HOME, projectKeys: ["/work/app", "/work/app/src"], scanValues: false });
+    expect(findings.map((item) => item.message.split('"')[1])).toEqual(["local", "remote", "scoped"]);
+  });
+
   test("without value scanning, leaves secrets to the raw text scan", () => {
-    const findings = claudeMcpFindings(config, json(config), { homeDir: HOME, cwd: "/work/app", scanValues: false });
+    const findings = claudeMcpFindings(config, json(config), { homeDir: HOME, projectKeys: ["/work/app"], scanValues: false });
     expect(findings.some((item) => item.code === "mcp-literal-secret")).toBe(false);
   });
 });
