@@ -86,14 +86,21 @@ export function buildAudit(context: LoadContext, fs: AuditFs, options: { agents?
 }
 
 /** Runs last: file identity, dedupe and lookups need the real paths. Only secret values are
- * replaced, so a path without one, home prefix included, prints exactly as on disk. */
+ * replaced, so a path without one, home prefix included, prints exactly as on disk. Block ids
+ * come from marker text the user wrote, so they get the same treatment. */
 function redactPathSecrets(result: AuditResult): AuditResult {
   const hide = (text: string) => redactSecrets(text, { homeDir: "" }).text;
   const hideOptional = <T extends string | null | undefined>(text: T): T => (typeof text === "string" ? hide(text) : text) as T;
   return {
     ...result,
     agents: result.agents.map((agent) => ({ ...agent, configHome: hide(agent.configHome), projectRoot: hideOptional(agent.projectRoot) })),
-    entries: result.entries.map((entry) => ({ ...entry, path: hide(entry.path), resolvedPath: hideOptional(entry.resolvedPath), reason: hideOptional(entry.reason) })),
+    entries: result.entries.map((entry) => ({
+      ...entry,
+      path: hide(entry.path),
+      resolvedPath: hideOptional(entry.resolvedPath),
+      reason: hideOptional(entry.reason),
+      ...(entry.blocks ? { blocks: entry.blocks.map((block) => ({ ...block, id: hideOptional(block.id) })) } : {}),
+    })),
     findings: result.findings.map((finding) => ({ ...finding, path: hide(finding.path) })),
     duplicates: result.duplicates.map((group) => ({ ...group, occurrences: group.occurrences.map((item) => ({ ...item, path: hide(item.path) })) }) as DuplicateGroup),
   };
