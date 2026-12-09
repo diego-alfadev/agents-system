@@ -153,6 +153,37 @@ test("audit prints an inert allow glob that embeds a secret with the secret reda
   expect(humanRun.stdout.toString()).toContain("*[REDACTED:github-token]");
 });
 
+test("audit redacts a secret inside a path on every surface and leaves other paths as they are", async () => {
+  const state = await fixture();
+  const project = join(state.root, `proj_${LEAK}`);
+  await mkdir(join(project, ".git"), { recursive: true });
+  await Bun.write(join(project, "CLAUDE.md"), "project rules\n@notes.md\n");
+  await Bun.write(join(project, "notes.md"), "notes\n");
+  await Bun.write(join(project, ".mcp.json"), "{ not json");
+  await Bun.write(join(state.home, ".claude", "CLAUDE.md"), `user rules\n<!-- gentle-ai:persona_${LEAK} -->\nbody\n<!-- /gentle-ai:persona_${LEAK} -->\n`);
+  for (const root of [join(state.home, ".claude", "skills"), join(state.home, ".agents", "skills")]) {
+    await Bun.write(join(root, `beta_${LEAK}`, "SKILL.md"), "---\nname: beta\ndescription: Beta skill.\n---\nbody\n");
+  }
+  const leaky = { ...state, project };
+  const jsonRun = cli(leaky, ["--json"]);
+  const humanRun = cli(leaky, []);
+  expect(jsonRun.exitCode).toBe(0);
+  expect(humanRun.exitCode).toBe(0);
+  for (const run of [jsonRun, humanRun]) expect(run.stdout.toString() + run.stderr.toString()).not.toContain(LEAK);
+
+  const audit = JSON.parse(jsonRun.stdout.toString());
+  const shownProject = join(state.root, "proj_[REDACTED:github-token]");
+  expect(audit.agents.find((agent: { id: string }) => agent.id === "claude-code").projectRoot).toBe(shownProject);
+  expect(audit.entries.find((entry: { agent: string; path: string }) => entry.agent === "claude-code" && entry.path === join(shownProject, "notes.md")).reason).toContain(join(shownProject, "CLAUDE.md"));
+  expect(audit.findings.find((item: { code: string }) => item.code === "unparseable").path).toBe(join(shownProject, ".mcp.json"));
+  expect(audit.duplicates.flatMap((group: { occurrences: Array<{ path: string }> }) => group.occurrences.map((item) => item.path)))
+    .toContain(join(state.home, ".claude", "skills", "beta_[REDACTED:github-token]", "SKILL.md"));
+  const userInstructions = audit.entries.find((entry: { agent: string; scope: string; artifactKind: string }) => entry.agent === "claude-code" && entry.scope === "user" && entry.artifactKind === "instructions");
+  expect(userInstructions.path).toBe(join(state.home, ".claude", "CLAUDE.md"));
+  expect(userInstructions.blocks.map((block: { id?: string }) => block.id)).toContain("gentle-ai:persona_[REDACTED:github-token]");
+  expect(humanRun.stdout.toString()).toContain("gentle-ai:persona_[REDACTED:github-token]");
+});
+
 test("audit adds a token cost estimate and keeps the previous fields unchanged", async () => {
   const state = await fixture();
   await mkdir(join(state.home, ".claude", "skills", "demo"), { recursive: true });

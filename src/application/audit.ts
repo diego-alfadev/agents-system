@@ -12,6 +12,7 @@ import {
 } from "../domain/security-findings";
 import { duplicateCounts, findDuplicates, type DuplicateCounts, type DuplicateGroup, type McpSource, type SectionSource, type SkillSource } from "../domain/duplicates";
 import { mcpServerDefinitions } from "../domain/mcp-servers";
+import { redactSecrets } from "../domain/secret-detection";
 import { agentCost, entryCost, frontmatterEagerBytes, TOKEN_ESTIMATE, type AgentCost, type EntryCost } from "../domain/token-cost";
 import { buildLoadMap } from "./load-map";
 
@@ -81,7 +82,28 @@ export function buildAudit(context: LoadContext, fs: AuditFs, options: { agents?
     const cost = agentCost(entries.filter((entry) => entry.agent === agent.id).map((entry) => entry.cost), ownership);
     return { ...agent, ownership, findingCounts, cost, duplicateCounts: duplicateCounts(duplicates, agent.id) };
   });
-  return { schema: AUDIT_SCHEMA, rulesCheckedAt: map.rulesCheckedAt, tokenEstimate: TOKEN_ESTIMATE, agents, entries, findings, duplicates };
+  return redactPathSecrets({ schema: AUDIT_SCHEMA, rulesCheckedAt: map.rulesCheckedAt, tokenEstimate: TOKEN_ESTIMATE, agents, entries, findings, duplicates });
+}
+
+/** Runs last: file identity, dedupe and lookups need the real paths. Only secret values are
+ * replaced, so a path without one, home prefix included, prints exactly as on disk. Block ids
+ * come from marker text the user wrote, so they get the same treatment. */
+function redactPathSecrets(result: AuditResult): AuditResult {
+  const hide = (text: string) => redactSecrets(text, { homeDir: "" }).text;
+  const hideOptional = <T extends string | null | undefined>(text: T): T => (typeof text === "string" ? hide(text) : text) as T;
+  return {
+    ...result,
+    agents: result.agents.map((agent) => ({ ...agent, configHome: hide(agent.configHome), projectRoot: hideOptional(agent.projectRoot) })),
+    entries: result.entries.map((entry) => ({
+      ...entry,
+      path: hide(entry.path),
+      resolvedPath: hideOptional(entry.resolvedPath),
+      reason: hideOptional(entry.reason),
+      ...(entry.blocks ? { blocks: entry.blocks.map((block) => ({ ...block, id: hideOptional(block.id) })) } : {}),
+    })),
+    findings: result.findings.map((finding) => ({ ...finding, path: hide(finding.path) })),
+    duplicates: result.duplicates.map((group) => ({ ...group, occurrences: group.occurrences.map((item) => ({ ...item, path: hide(item.path) })) }) as DuplicateGroup),
+  };
 }
 
 function collectFindings(entries: LoadMapEntry[], fs: AuditFs, context: LoadContext, projectKeys: string[]): AuditFinding[] {
