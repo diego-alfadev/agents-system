@@ -25,7 +25,7 @@ import { assertImportableSource } from "../src/application/import-source";
 import { buildCleanupPlan, buildScanBrief } from "../src/application/coach-cleanup";
 import { scanAgentSetup } from "../src/application/scan-setup";
 import { renderScanResult } from "../bin/scan";
-import { renderCleanupPlan, runCoach } from "../bin/coach";
+import { renderCleanupPlan, renderCleanupResult, runCoach } from "../bin/coach";
 
 const fixtures = join(import.meta.dir, "fixtures", "profile-v1");
 // docs/benchmarks/ holds the owner's private Jarvis bundles and snapshots; it is never committed,
@@ -1378,6 +1378,21 @@ describe("coach cleanup", () => {
       expect(rendered).toContain("gentlesmith — coach cleanup");
       expect(rendered).toContain("Agent handoff:");
       expect(renderCleanupPlan(plan, { includePrompt: true })).toContain("Act as a Gentlesmith profile architect.");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("discloses what was redacted before the prompt reached the engine", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gentlesmith-coach-redactions-"));
+    try {
+      const plan = buildCleanupPlan(await scanAgentSetup({ cwd: root, homeDir: root }));
+      const proposal = { engine: "codex" as const, content: "Proposal.", metrics: { durationMs: 5 } };
+      const redacted = renderCleanupResult({ plan, proposal: { ...proposal, redactions: { secrets: { "github-token": 2, "inline-assignment": 1 }, homePaths: 4 } } });
+      expect(redacted).toContain("Redacted before sending to the engine: 3 secret values (github-token 2, inline-assignment 1) · 4 home paths");
+      expect(renderCleanupResult({ plan, proposal: { ...proposal, redactions: { secrets: {}, homePaths: 1 } } }))
+        .toContain("Redacted before sending to the engine: 0 secret values · 1 home path");
+      expect(renderCleanupResult({ plan, proposal })).not.toContain("Redacted before sending");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

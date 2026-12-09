@@ -23,11 +23,15 @@ export interface RedactionResult {
 }
 
 const SAFE_SECRET_REFERENCE = /^(?:\$\{env:[A-Z_][A-Z0-9_]*\}|\$\{[A-Z_][A-Z0-9_]*\}|\$[A-Z_][A-Z0-9_]*|<redacted>|\*+)$/i;
-const INLINE_ASSIGNMENT = /\b[A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b["']?\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|([^\s,;]+))/gi;
+const INLINE_ASSIGNMENT = /\b[A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b["']?\s*[:=]\s*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s,;]+))/gi;
+// An empty quoted value fails both quoted alternatives and falls through to the unquoted one as a bare quote pair.
+const QUOTES_ONLY = /^["']*$/;
+// A token prefix may follow "_" or "-" (`srv_ghp_…`), which \b treats as part of the word;
+// only a letter or digit before it means the prefix is inside an ordinary word.
 const LITERALS: Array<[SecretKind, RegExp]> = [
-  ["openai-key", /\bsk-[A-Za-z0-9_-]{16,}/gi],
-  ["github-token", /\bgh[pousr]_[A-Za-z0-9]{20,}/gi],
-  ["aws-access-key", /\bAKIA[0-9A-Z]{16}\b/gi],
+  ["openai-key", /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}/gi],
+  ["github-token", /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}/gi],
+  ["aws-access-key", /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}\b/gi],
   ["private-key", /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)?/gi],
   ["bearer-token", /\bBearer\s+([A-Za-z0-9._~+\/-]{16,})/gi],
   ["url-credentials", /[a-z][a-z0-9+.-]*:\/\/([^/\s:@]+:[^@\s/]+)@/gi],
@@ -37,7 +41,7 @@ export function detectSecrets(text: string): SecretFinding[] {
   const findings: SecretFinding[] = [];
   for (const match of text.matchAll(INLINE_ASSIGNMENT)) {
     const value = match[1] ?? match[2] ?? match[3];
-    if (SAFE_SECRET_REFERENCE.test(value)) continue;
+    if ((match[3] !== undefined && QUOTES_ONLY.test(value)) || SAFE_SECRET_REFERENCE.test(value)) continue;
     const start = match.index! + match[0].lastIndexOf(value);
     findings.push(finding(text, "inline-assignment", start, start + value.length));
   }
