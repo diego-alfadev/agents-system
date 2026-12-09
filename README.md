@@ -105,6 +105,8 @@ gentlesmith coach cleanup --engine claude --out cleanup-proposal.md
 
 Supported engines are Codex, Claude Code, Gemini CLI, and OpenCode. The engine receives the deterministic scan brief and returns a proposal only; Gentlesmith does not apply profile changes. Codex, Claude Code, and Gemini CLI are launched in read-only/plan modes. OpenCode is currently protected by the read-only prompt and its normal permission policy because its CLI does not expose an equivalent plan-mode flag.
 
+Before a prompt reaches any engine, secret values and your home directory path are redacted. `coach cleanup` and `coach assess` print how many of each were replaced, and the assessment's `run-metadata.json` records the same counts.
+
 For a goal-directed review, use `gentlesmith coach assess`. It asks what you believe exists, what outcome you want, what must be preserved, and whether profile suggestions are actually useful. The scan, exact prompt, proposal, and run metadata are written into a new `.gentlesmith-assessments/<timestamp>/` bundle. Nothing is applied to the live harness.
 
 After turning an assessment into a reviewed profile draft, migrate **one target at a time**:
