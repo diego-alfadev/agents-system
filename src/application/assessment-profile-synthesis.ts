@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { detectSecrets } from "../domain/secret-detection";
 import type { AssessmentEnvironmentEvidence } from "./assessment-evidence";
 import type { AssessmentIntent } from "./harness-assessment";
 import type { ScanSetupResult } from "./scan-setup";
@@ -141,16 +142,9 @@ function bodyText(raw: unknown, label: string): string {
 }
 
 function rejectInlineSecrets(value: string, label: string): void {
-  const assignments = value.matchAll(/\b[A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b["']?\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|([^\s,;]+))/gi);
-  for (const match of assignments) {
-    const candidate = match[1] ?? match[2] ?? match[3];
-    if (!SAFE_SECRET_REFERENCE.test(candidate)) {
-      throw new Error(`${label} contains an inline secret`);
-    }
-  }
-  if (/(?:\bsk-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~+\/-]{16,}|[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^@\s/]+@)/i.test(value)) {
-    throw new Error(`${label} contains a secret-like literal`);
-  }
+  const findings = detectSecrets(value);
+  if (findings.some((finding) => finding.kind === "inline-assignment")) throw new Error(`${label} contains an inline secret`);
+  if (findings.length > 0) throw new Error(`${label} contains a secret-like literal`);
 }
 
 function safeText(raw: unknown, label: string): string {

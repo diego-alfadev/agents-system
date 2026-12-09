@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { redactSecrets, type SecretKind } from "../domain/secret-detection";
+
 export const ENGINE_IDS = ["codex", "claude", "gemini", "opencode"] as const;
 
 export type EngineId = (typeof ENGINE_IDS)[number];
@@ -13,6 +16,7 @@ export interface GenerationProgress {
 export interface GenerationOptions {
   timeoutMs?: number;
   model?: string;
+  homeDir?: string;
   onProgress?(progress: GenerationProgress): void;
 }
 
@@ -43,6 +47,10 @@ export interface AgentProposal {
   engine: EngineId;
   content: string;
   activity?: EngineActivityEvent[];
+  redactions?: {
+    secrets: Partial<Record<SecretKind, number>>;
+    homePaths: number;
+  };
   metrics: {
     durationMs: number;
     model?: string;
@@ -68,7 +76,7 @@ export async function probeGenerationEngine(
   if (!engine.available()) throw new Error(`${engine.label} is not available on PATH.`);
   const startedAt = performance.now();
   const generated = await engine.generate(
-    `Reply with exactly ${ENGINE_PROBE_MARKER}.`,
+    redactSecrets(`Reply with exactly ${ENGINE_PROBE_MARKER}.`, { homeDir: options.homeDir ?? homedir() }).text,
     {
       ...options,
       timeoutMs: Math.min(options.timeoutMs ?? 30_000, 30_000),
@@ -97,7 +105,8 @@ export async function generateAgentProposal(
 
   const startedAt = performance.now();
   options.onProgress?.({ stage: "starting", engine: engine.id, elapsedMs: 0 });
-  const generated = await engine.generate(prompt, options);
+  const redaction = redactSecrets(prompt, { homeDir: options.homeDir ?? homedir() });
+  const generated = await engine.generate(redaction.text, options);
   const content = generated.content.trim();
   const durationMs = Math.round(performance.now() - startedAt);
   if (!content) {
@@ -109,6 +118,9 @@ export async function generateAgentProposal(
     engine: engine.id,
     content,
     ...(generated.activity?.length ? { activity: generated.activity } : {}),
+    ...(redaction.homePaths || Object.keys(redaction.counts).length
+      ? { redactions: { secrets: redaction.counts, homePaths: redaction.homePaths } }
+      : {}),
     metrics: {
       durationMs,
       model: options.model,
