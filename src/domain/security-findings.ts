@@ -1,4 +1,5 @@
 import type { LoadScope } from "./load-rules";
+import { mcpServerDefinitions, type McpServerDefinition } from "./mcp-servers";
 import { detectSecrets, redactSecrets } from "./secret-detection";
 
 export type SecuritySeverity = "high" | "warning" | "info";
@@ -105,23 +106,12 @@ function classifyClaudeAllow(rule: string): Omit<SecurityFinding, "line"> | unde
 
 /** projectKeys are the paths a local-scope entry in ~/.claude.json may be keyed by, outermost first. */
 export function claudeMcpFindings(config: unknown, text: string, context: { homeDir: string; projectKeys: string[]; scanValues: boolean }): SecurityFinding[] {
-  if (!isRecord(config)) return [];
-  const servers = { ...(isRecord(config.mcpServers) ? config.mcpServers : {}) };
-  for (const key of new Set(context.projectKeys)) {
-    const project = isRecord(config.projects) ? config.projects[key] : undefined;
-    if (isRecord(project) && isRecord(project.mcpServers)) Object.assign(servers, project.mcpServers);
-  }
+  const servers = new Map<string, McpServerDefinition>();
+  for (const definition of mcpServerDefinitions("claude-code", config, context.projectKeys)) servers.set(definition.name, definition);
   const findings: SecurityFinding[] = [];
-  for (const [name, server] of Object.entries(servers)) {
-    if (!isRecord(server)) continue;
-    const env = isRecord(server.env) ? server.env : {};
-    const headers = isRecord(server.headers) ? server.headers : {};
-    findings.push(mcpServerFinding(name, {
-      command: typeof server.command === "string" ? [server.command, ...stringList(server.args)] : undefined,
-      url: typeof server.url === "string" ? server.url : undefined,
-      env: Object.keys(env),
-      headers: Object.keys(headers),
-    }, lineOf(text, `"${name}"`), CLAUDE_MCP, context.homeDir));
+  for (const [name, server] of servers) {
+    const { env, headers } = server;
+    findings.push(mcpServerFinding(name, { command: server.command, url: server.url, env: Object.keys(env), headers: Object.keys(headers) }, lineOf(text, `"${name}"`), CLAUDE_MCP, context.homeDir));
     if (!context.scanValues) continue;
     for (const [label, values] of [["env", env], ["header", headers]] as const) {
       for (const [key, value] of Object.entries(values)) {
@@ -150,14 +140,8 @@ export function codexConfigFindings(config: unknown, text: string, context: { ho
   if (notify.length > 0) {
     findings.push({ severity: "info", category: "hook", code: "notify-command", line: lineOf(text, "notify"), message: `notify runs: ${redactForDisplay(notify.join(" "), context.homeDir)}`, basis: CODEX_CONFIG });
   }
-  for (const [name, server] of Object.entries(isRecord(config.mcp_servers) ? config.mcp_servers : {})) {
-    if (!isRecord(server) || server.enabled === false) continue;
-    findings.push(mcpServerFinding(name, {
-      command: typeof server.command === "string" ? [server.command, ...stringList(server.args)] : undefined,
-      url: typeof server.url === "string" ? server.url : undefined,
-      env: isRecord(server.env) ? Object.keys(server.env) : [],
-      headers: isRecord(server.http_headers) ? Object.keys(server.http_headers) : [],
-    }, lineOf(text, `mcp_servers.${name}`), CODEX_CONFIG, context.homeDir));
+  for (const server of mcpServerDefinitions("codex", config)) {
+    findings.push(mcpServerFinding(server.name, { command: server.command, url: server.url, env: Object.keys(server.env), headers: Object.keys(server.headers) }, lineOf(text, `mcp_servers.${server.name}`), CODEX_CONFIG, context.homeDir));
   }
   const shellEnv = isRecord(config.shell_environment_policy) && isRecord(config.shell_environment_policy.set) ? Object.keys(config.shell_environment_policy.set) : [];
   if (shellEnv.length > 0) {
@@ -178,16 +162,8 @@ export function opencodeConfigFindings(config: unknown, text: string, context: {
       findings.push({ severity: "warning", category: "permission", code: "shell-without-prompt", line: bash === undefined ? undefined : lineOf(text, '"bash"'), message: "bash runs without asking (a tool with no permission rule is allowed)", basis: OPENCODE_TOOLS });
     }
   }
-  const mcp = isRecord(config.mcp) ? config.mcp : {};
-  const servers = isRecord(mcp.servers) && mcp.type === undefined ? mcp.servers : mcp;
-  for (const [name, server] of Object.entries(servers)) {
-    if (!isRecord(server) || server.enabled === false) continue;
-    findings.push(mcpServerFinding(name, {
-      command: Array.isArray(server.command) ? stringList(server.command) : undefined,
-      url: typeof server.url === "string" ? server.url : undefined,
-      env: isRecord(server.environment) ? Object.keys(server.environment) : [],
-      headers: isRecord(server.headers) ? Object.keys(server.headers) : [],
-    }, lineOf(text, `"${name}"`), OPENCODE_MCP, context.homeDir));
+  for (const server of mcpServerDefinitions("opencode", config)) {
+    findings.push(mcpServerFinding(server.name, { command: server.command, url: server.url, env: Object.keys(server.env), headers: Object.keys(server.headers) }, lineOf(text, `"${server.name}"`), OPENCODE_MCP, context.homeDir));
   }
   return findings;
 }
@@ -203,7 +179,8 @@ function mcpServerFinding(name: string, server: { command?: string[]; url?: stri
   return { severity: "info", category: "mcp", code: "mcp-server", line, message, basis };
 }
 
-function redactForDisplay(command: string, homeDir: string): string {
+/** Redacts secrets and the home path, flattens whitespace and caps the length of any label shown to the user. */
+export function redactForDisplay(command: string, homeDir: string): string {
   const shown = redactSecrets(command, { homeDir }).text.replace(/\s+/g, " ").trim();
   return shown.length > MAX_COMMAND ? `${shown.slice(0, MAX_COMMAND - 1)}…` : shown;
 }

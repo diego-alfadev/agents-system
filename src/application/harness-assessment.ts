@@ -517,6 +517,7 @@ export async function writeAssessmentBundle(
   await writeFile(files.run, JSON.stringify({
     engine: result.proposal.engine,
     metrics: result.proposal.metrics,
+    ...(result.proposal.redactions ? { redactions: result.proposal.redactions } : {}),
     generatedAt: new Date().toISOString(),
     appliedChanges: false,
   }, null, 2) + "\n", "utf8");

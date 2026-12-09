@@ -73,3 +73,19 @@ describe("buildAudit", () => {
     expect(audit.entries.filter((entry) => entry.artifactKind === "settings").every((entry) => entry.blocks === undefined)).toBe(true);
   });
 });
+
+describe("token cost with imports", () => {
+  test("counts an imported file once as its own entry and does not add it to the importer", async () => {
+    const { root, home, project } = await tree();
+    await Bun.write(join(project, "CLAUDE.md"), "see @extra.md\n");
+    await Bun.write(join(project, "extra.md"), "x".repeat(70));
+    const audit = buildAudit({ home, cwd: project, env: {}, platform: "linux", systemRoot: root }, createNodeLoadMapFs(), { agents: ["claude-code"] });
+    const importer = audit.entries.find((entry) => entry.path === join(project, "CLAUDE.md"));
+    const imported = audit.entries.find((entry) => entry.path === join(project, "extra.md"));
+    expect(imported?.reason).toContain("imported by");
+    expect(importer?.cost.sessionStartBytes).toBe(14);
+    expect(imported?.cost.sessionStartBytes).toBe(70);
+    const total = audit.entries.reduce((sum, entry) => sum + entry.cost.sessionStartBytes, 0);
+    expect(audit.agents[0].cost.sessionStartBytes).toBe(total);
+  });
+});
