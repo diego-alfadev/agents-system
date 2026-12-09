@@ -199,6 +199,7 @@ describe("Codex load rules", () => {
     expect(instructions.map((entry) => entry.status)).toEqual(["loaded", "truncated", "skipped"]);
     expect(instructions[1].reason).toContain("exceeds combined 32 KiB cap");
     expect(instructions[2].reason).toContain("exceeds combined 32 KiB cap");
+    expect(instructions.map((entry) => entry.loadedBytes)).toEqual([undefined, 12 * 1024, undefined]);
   });
 
   test("CODEX_HOME relocates the global instructions and config", () => {

@@ -114,4 +114,44 @@ describe("secret redaction", () => {
   test("leaves text unchanged when the home directory is the filesystem root", () => {
     expect(redactSecrets("/etc/hosts", { homeDir: "/" })).toEqual({ text: "/etc/hosts", counts: {}, homePaths: 0 });
   });
+
+  test("an empty quoted value is not a secret", () => {
+    expect(detectSecrets(`PASSWORD=""\nAPI_TOKEN: ''`)).toEqual([]);
+  });
+
+  test("an unterminated quoted value is still a secret and fully redacted", () => {
+    const text = `PASSWORD="unclosed-secret-value\nsee "docs" next`;
+    expect(detectSecrets(text).map((item) => [item.kind, item.line])).toEqual([["inline-assignment", 1]]);
+    const redacted = redactSecrets(text, { homeDir: "/home/dev" }).text;
+    expect(redacted).not.toContain("unclosed-secret-value");
+    expect(redacted).toContain(`see "docs" next`);
+  });
+
+  test("a quoted value made only of quote characters is still a secret", () => {
+    expect(detectSecrets(`PASSWORD="'"\nAPI_TOKEN='"'`).map((item) => item.line)).toEqual([1, 2]);
+  });
+
+  test("an unterminated value does not hide an assignment on the next line", () => {
+    expect(detectSecrets(`PASSWORD="first-secret\nTOKEN=second-secret`).map((item) => item.line)).toEqual([1, 2]);
+  });
+
+  test("a value with a quote inside the token is redacted whole", () => {
+    const redacted = redactSecrets(`API_TOKEN=head-part"tail-part rest`, { homeDir: "/home/dev" }).text;
+    expect(redacted).not.toContain("head-part");
+    expect(redacted).not.toContain("tail-part");
+    expect(redacted).toContain(" rest");
+  });
+});
+
+describe("token literals glued to an identifier", () => {
+  test("a token after an underscore or hyphen is still redacted", () => {
+    for (const [prefix, token] of [["srv_", GITHUB], ["deploy_", OPENAI], ["key_", AWS], ["srv-", GITHUB]]) {
+      expect(redactSecrets(`${prefix}${token}`, { homeDir: "/home/dev" }).text).not.toContain(token.slice(4));
+    }
+  });
+
+  test("a prefix inside an ordinary word is not a token", () => {
+    expect(detectSecrets("risk-assessment-framework-v2 and desk-reservation-service-api")).toEqual([]);
+    expect(detectSecrets("highghp_abcdefghijklmnopqrstuvwxyz")).toEqual([]);
+  });
 });

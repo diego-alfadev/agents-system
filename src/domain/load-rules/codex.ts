@@ -38,7 +38,8 @@ const rules: LoadRule[] = [
     id: "codex-project-config", agent, artifactKind: "settings", scope: "project",
     pathPatterns: ["${DIR}/.codex/config.toml"], discovery: "walk_root_to_cwd", rootMarkers: [".git"],
     loadTiming: "eager", merge: "override_key", orderKey: 31,
-    note: "loaded only when the project is trusted; closest file wins", source: CONFIG,
+    note: "read only for trusted projects; every file from project root to cwd is read and the closest wins per key",
+    source: CONFIG,
   },
   {
     id: "codex-user-mcp", agent, artifactKind: "mcp", scope: "user",

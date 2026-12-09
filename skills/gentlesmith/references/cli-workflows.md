@@ -70,7 +70,7 @@ On earlier Gentlesmith output (`legacy-gentlesmith`), `adopt` reads only the int
 
 ### Investigate unwanted behavior
 
-Inspect the relevant selected sources and quote the rule that supports each hypothesis. Explain competing instructions and scope; do not claim that scan proves why an agent behaved a particular way. Do not answer repeated PR prompts by blindly adding a contradictory global rule.
+`GS audit --json` (read-only) lists what each agent loads and in what order, who owns each block, duplicated sections and security findings; use it to find which files can be involved, not as proof of why the agent behaved. Inspect the relevant selected sources and quote the rule that supports each hypothesis. Explain competing instructions and scope; do not claim that scan proves why an agent behaved a particular way. Do not answer repeated PR prompts by blindly adding a contradictory global rule.
 
 An explanation request is read-only. After change intent is established, propose an edit to the appropriate owned source or a separately selected, explicitly authorized region. Unknown ownership is not deletion permission. If the engine cannot represent a foreign-region operation safely, preserve it and explain the gap. A manual operation requires a separate explicit decision about the exact selection, preview and rollback; never infer it from an engine refusal or claim Gentlesmith verified it.
 
