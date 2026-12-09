@@ -33,5 +33,15 @@ export function createNodeLoadMapFs(): AuditFs {
         return null;
       }
     },
+    parseConfig(text, format) {
+      if (format === "toml") return Bun.TOML.parse(text);
+      try {
+        return JSON.parse(text);
+      } catch (error) {
+        // Bun.JSONC is newer than the rest of the Bun API this package uses; without it only strict JSON parses.
+        if (typeof Bun.JSONC?.parse !== "function") throw error;
+        return Bun.JSONC.parse(text);
+      }
+    },
   };
 }
