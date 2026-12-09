@@ -62,17 +62,23 @@ export function entryCost(entry: CostInput, metadataBytes = 0): EntryCost {
 
 /** Bytes of the frontmatter `name` and `description` values, the part of a skill or subagent that loads at session start. */
 export function frontmatterEagerBytes(text: string): number {
+  const { name, description } = readFrontmatter(text);
+  return [name, description].reduce<number>((sum, value) => sum + (value === undefined ? 0 : Buffer.byteLength(value.trim())), 0);
+}
+
+/** String `name` and `description` from YAML frontmatter; anything else, or unparseable YAML, is absent. */
+export function readFrontmatter(text: string): { name?: string; description?: string } {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  if (!match) return 0;
+  if (!match) return {};
   let data: unknown;
   try {
     data = parseYAML(match[1]);
   } catch {
-    return 0;
+    return {};
   }
-  if (typeof data !== "object" || data === null) return 0;
+  if (typeof data !== "object" || data === null) return {};
   const { name, description } = data as Record<string, unknown>;
-  return [name, description].reduce<number>((sum, value) => sum + (typeof value === "string" ? Buffer.byteLength(value.trim()) : 0), 0);
+  return { ...(typeof name === "string" ? { name } : {}), ...(typeof description === "string" ? { description } : {}) };
 }
 
 export function agentCost(costs: EntryCost[], ownership: Record<BlockOwner, number>): AgentCost {

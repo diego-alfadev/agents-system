@@ -142,3 +142,16 @@ describe("secret redaction", () => {
     expect(redacted).toContain(" rest");
   });
 });
+
+describe("token literals glued to an identifier", () => {
+  test("a token after an underscore or hyphen is still redacted", () => {
+    for (const [prefix, token] of [["srv_", GITHUB], ["deploy_", OPENAI], ["key_", AWS], ["srv-", GITHUB]]) {
+      expect(redactSecrets(`${prefix}${token}`, { homeDir: "/home/dev" }).text).not.toContain(token.slice(4));
+    }
+  });
+
+  test("a prefix inside an ordinary word is not a token", () => {
+    expect(detectSecrets("risk-assessment-framework-v2 and desk-reservation-service-api")).toEqual([]);
+    expect(detectSecrets("highghp_abcdefghijklmnopqrstuvwxyz")).toEqual([]);
+  });
+});
